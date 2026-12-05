@@ -165,6 +165,23 @@ comma := ,
 empty :=
 space := $(empty) $(empty)
 
+# Keep every address (static data, stack, heap) at or above 64 KiB.
+# jwzgles.c tells a client-memory array pointer from a VBO offset by
+# magnitude: values below 0xFFFF are taken to be buffer offsets, and
+# glEndList's optimize_arrays()/copy_array_data() abort with "buffer data
+# not a pointer".  On a real OS page 0 is unmapped so this holds, but
+# wasm's linear memory starts at 0 and Emscripten puts static data at
+# 1024 by default -- right where gllist.c models (bouncingcow, floppy, ...)
+# land.  With GLOBAL_BASE at 64 KiB and the stack after the data (wasm-ld
+# would otherwise put the stack first in -O0 builds, growing down to 0),
+# nothing valid is ever below 0x10000.
+GLOBAL_BASE := 65536
+
+# Emscripten's default 64 KiB stack is far below the 8 MB native hacks
+# assume; wasm has no guard page, so an overflow silently tramples static
+# data (worldpieces' country triangulation did, crashing the renderer).
+STACK_SIZE := 1MB
+
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
@@ -176,6 +193,7 @@ LDFLAGS := $(LDOPT) \
   -sMIN_WEBGL_VERSION=2 \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
+  -sGLOBAL_BASE=$(GLOBAL_BASE) -Wl,--no-stack-first -sSTACK_SIZE=$(STACK_SIZE) \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep \

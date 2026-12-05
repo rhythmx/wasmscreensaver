@@ -13,7 +13,7 @@ NAT=$PORT/build/native
 SRC=$NAT/src
 UP=$PORT/../upstream/xscreensaver
 
-GL_HACKS=" $(sed -n 's/^HACKS_GL *:= *//p' Makefile) "
+GL_HACKS=" $(cat Makefile build/hacklist.mk 2>/dev/null | sed -n 's/^HACKS_GL *:= *//p') "
 
 if [ ! -f "$SRC/config.status" ]; then
   rm -rf "$SRC"
