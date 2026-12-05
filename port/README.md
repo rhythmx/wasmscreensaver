@@ -16,6 +16,7 @@ The C side reuses the path upstream already takes on Android:
 | Xlib on GL | `upstream/jwxyz/jwxyz-gl.c` | X11 drawing calls rendered with GLES 1 |
 | GL 1.x on GLES | `upstream/jwxyz/jwzgles.c` | Old-style OpenGL for the GL hacks |
 | Web host | `src/jwxyz-web.c` | Stands in for `jwxyz-android.c`: WebGL setup, Pixmaps as FBO textures, resources, events, entry points |
+| jwxyz-gl fixes | `src/jwxyz-gl-fixes.c` | Replaces vtable entries of `jwxyz-gl.c`: `XFillPolygon` scan converted as the X server does (all shapes, both fill rules), `XPutImage` clipping at the left/top edges |
 | Browser services | `src/library_xss.js` | Context creation, fonts and text through canvas 2D, logging |
 | GLES 1 on WebGL 2 | `src/gles1-webgl2.c` | Fixed-function pipeline (matrices, lighting, materials, texture environments, fog, alpha test, clip planes) as generated shaders |
 
@@ -86,7 +87,7 @@ example `python3 -m http.server -d web`, then open `index.html`
 | `remember` | `false` | Keep changes made in the settings dialog in `localStorage` |
 | `lock` | `false` | Cosmetic lock screen: `true` or `{"user", "title", "timeout"}` (see below) |
 | `manual` | `false` | Don't animate; run frames with `player.step(n)` and read them with `player.pixels()` |
-| `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for (see Testing) |
+| `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for, or one 60 Hz frame if that is 0 (see Testing) |
 
 The element fires `xscreensaver:start` with `detail.name` when a hack starts.
 
@@ -188,3 +189,5 @@ or `hacks/glx/Makefile.in` for what the native build links). Add it to
 - URL text sources (`-text-url`) and asset folders are stubbed out.
 - Lines are always 1 pixel wide (`glLineWidth` is capped by browsers).
 - `GL_COMBINE` texture environments fall back to `GL_MODULATE`.
+- Hacks that need a picture file's raw bytes (glitchpeg) are not built;
+  see `tools/skip-hacks.txt`.

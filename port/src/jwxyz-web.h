@@ -54,6 +54,9 @@ struct running_hack {
   GC copy_gc;
   Bool frontbuffer_p;
   unsigned int fb_pixmap;    /* FBO used to render into Pixmap textures */
+  unsigned int copy_texture; /* scratch for XCopyArea within one drawable */
+  unsigned int copy_fbo;     /* FBO around copy_texture */
+  int copy_texture_w, copy_texture_h;
   Drawable current_drawable;
 
   jwzgles_state *gles_state;
@@ -68,5 +71,9 @@ struct running_hack {
   Bool initted_p;
   Bool dead_p;
 };
+
+/* src/jwxyz-gl-fixes.c: XFillPolygon for Nonconvex and Complex shapes,
+   XPutImage clipping. */
+void jwxyz_web_patch_vtable (Display *dpy);
 
 #endif /* WASMSS_JWXYZ_WEB_H */
