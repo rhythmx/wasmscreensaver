@@ -82,6 +82,8 @@ example `python3 -m http.server -d web`, then open `index.html`
 | `pixelRatio` | `1` | Canvas pixels per CSS pixel; `"device"` uses `devicePixelRatio` |
 | `base` | `hacks/` next to the loader | Where the hack modules live |
 | `images` | none | Image sources for hacks that load images (see below) |
+| `manual` | `false` | Don't animate; run frames with `player.step(n)` and read them with `player.pixels()` |
+| `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for (see Testing) |
 
 The element fires `xscreensaver:start` with `detail.name` when a hack starts.
 
@@ -119,12 +121,40 @@ inside it. `capture-test.html` is a demo of `"tab"` mode.
 description, author, and its options (label, type, range, default, and the
 `-option` it maps to), ready for a settings UI.
 
+## Testing
+
+`test/run.py` checks each hack in the browser against the stock upstream
+build for X11, frame by frame:
+
+```sh
+sudo apt-get install xvfb libxt-dev libxmu-dev libxft-dev libxi-dev \
+  libxrandr-dev libxinerama-dev libgl-dev libglu1-mesa-dev libgl1-mesa-dri \
+  libgdk-pixbuf-2.0-dev libjpeg-dev libpng-dev
+make                       # web build
+test/run.py                # or: test/run.py substrate gears
+```
+
+- `test/build-native.sh` copies upstream to `build/native/src`, configures
+  it, and builds the hacks unmodified, linked with `test/native-hooks.c`.
+  Linker `--wrap`s give a fixed seed, a virtual clock, a fixed image, and
+  write the window to a file after chosen frames. Native hacks run on Xvfb,
+  with Mesa for the GL ones.
+- The web side does the same through `test/harness.html`
+  (`manual` + `testClock` + `seed`) in Chromium with SwiftShader.
+- Frames are compared with SSIM on luma. Thresholds, frames, sizes and
+  settings live in `test/hacks.json`. The report, with native, web and diff
+  images side by side, is `build/test/report.html`.
+
+Today the X11 hacks match native pixel for pixel; GL hacks differ only along
+polygon edges (SSIM above 0.998).
+
 ## Adding a hack
 
 Add its name to `HACKS_X11` (for `hacks/*.c`) or `HACKS_GL` (for
 `hacks/glx/*.c`) in the `Makefile`. If it is built from more than one
 source file, list the others in `EXTRA_SRC_<name>` (see `hacks/Makefile.in`
-or `hacks/glx/Makefile.in` for what the native build links).
+or `hacks/glx/Makefile.in` for what the native build links). Add it to
+`test/hacks.json` too.
 
 ## Known gaps
 

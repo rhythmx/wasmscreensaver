@@ -27,6 +27,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <setjmp.h>
+#include <time.h>
+#include <unistd.h>
 #include <emscripten.h>
 
 #include <GLES/gl.h>
@@ -113,6 +115,67 @@ __wrap_ya_rand_init (unsigned int seed)
     __real_ya_rand_init (forced_seed);
     seeded_p = True;
   }
+}
+
+/* Test clock.
+
+  For comparing frames against native builds (test/), time must not depend
+  on how fast the machine is.  xss_test_clock(1) puts gettimeofday, time and
+  usleep on a virtual clock that starts at XSS_TEST_EPOCH and advances only
+  by the delay each frame asks for (and by any usleep inside a frame), as
+  test/native-hooks.c does on the native side.  The linker routes those
+  calls here with -Wl,--wrap; with the test clock off they pass through.
+ */
+
+#define XSS_TEST_EPOCH 1000000000LL
+
+static Bool test_clock_p = False;
+static long long vclock_us = 0;
+
+extern int __real_gettimeofday (struct timeval *, void *);
+extern time_t __real_time (time_t *);
+extern int __real_usleep (useconds_t);
+extern void __real_screenhack_usleep (unsigned long);
+
+int
+__wrap_gettimeofday (struct timeval *tv, void *tz)
+{
+  if (! test_clock_p) return __real_gettimeofday (tv, tz);
+  tv->tv_sec  = vclock_us / 1000000;
+  tv->tv_usec = vclock_us % 1000000;
+  return 0;
+}
+
+time_t
+__wrap_time (time_t *t)
+{
+  time_t now;
+  if (! test_clock_p) return __real_time (t);
+  now = (time_t) (vclock_us / 1000000);
+  if (t) *t = now;
+  return now;
+}
+
+int
+__wrap_usleep (useconds_t us)
+{
+  if (! test_clock_p) return __real_usleep (us);
+  vclock_us += us;
+  return 0;
+}
+
+void
+__wrap_screenhack_usleep (unsigned long us)
+{
+  if (! test_clock_p) { __real_screenhack_usleep (us); return; }
+  vclock_us += us;
+}
+
+EMSCRIPTEN_KEEPALIVE void
+xss_test_clock (int on)
+{
+  test_clock_p = !!on;
+  vclock_us = XSS_TEST_EPOCH * 1000000LL;
 }
 
 extern void check_gl_error (const char *type);
@@ -878,6 +941,7 @@ xss_frame (void)
 
   delay = rh->xsft->draw_cb (rh->dpy, wnd, rh->closure);
   rh->frame_count++;
+  if (test_clock_p) vclock_us += delay;
 
   if (rh->jwxyz_gl_p)
     jwxyz_gl_flush (rh->dpy);

@@ -386,12 +386,17 @@
       const base = mod.stringToNewUTF8(toText(this.images.baseSettings()));
       const settings = mod.stringToNewUTF8(settingsText(this.config, name));
       const seed = (this.config.seed >>> 0);
+      if (this.config.testClock) mod._xss_test_clock(1);
       const ok = mod._xss_start(w, h, base, settings, seed);
       mod._free(base);
       mod._free(settings);
       if (!ok) { cur.dead = true; return; }
 
       this._bindInput(cur);
+      if (this.config.manual) {
+        this.el.dispatchEvent(new CustomEvent('xscreensaver:start', { detail: { name } }));
+        return;
+      }
       const step = (t) => {
         if (cur !== this.current || cur.dead) return;
         if (t >= cur.due) {
@@ -410,6 +415,36 @@
         cur.timer = setTimeout(() => this.next(), d * 1000);
       }
       this.el.dispatchEvent(new CustomEvent('xscreensaver:start', { detail: { name } }));
+    }
+
+    /* With `manual: true`, frames run only when asked: step(n) runs n
+       frames and returns the last frame's delay (-1 if the hack died). */
+    step(n = 1) {
+      const cur = this.current;
+      if (!cur || cur.dead) return -1;
+      let delay = 0;
+      for (let i = 0; i < n; i++) {
+        delay = cur.mod._xss_frame();
+        if (delay < 0) { cur.dead = true; break; }
+      }
+      return delay;
+    }
+
+    /* The current frame as RGBA rows, top row first.  Call it right after
+       step(), before the browser presents the frame. */
+    pixels() {
+      const cur = this.current;
+      if (!cur) return null;
+      const gl = cur.canvas.getContext('webgl2');
+      const w = cur.canvas.width, h = cur.canvas.height;
+      const buf = new Uint8Array(w * h * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      const out = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        out.set(buf.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+      }
+      return { width: w, height: h, data: out };
     }
 
     showPicker() {

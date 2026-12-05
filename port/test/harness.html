@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Runs one hack frame by frame for test/run-wasm.js. Served from port/. -->
+<meta charset="utf-8">
+<title>xscreensaver test harness</title>
+<style>body { margin: 0; background: #000; } #ss { width: 320px; height: 200px; }</style>
+<div id="ss"></div>
+<script src="../web/xscreensaver.js"></script>
+<script>
+  // run({hack, seed, width, height, frames: [..], settings, image}) ->
+  //   [{frame, png}] with png as a data: URL.
+  window.run = async (t) => {
+    const el = document.getElementById('ss');
+    el.style.width = t.width + 'px';
+    el.style.height = t.height + 'px';
+    const started = new Promise((ok) =>
+      el.addEventListener('xscreensaver:start', ok, { once: true }));
+    const ss = XScreenSaver.mount(el, {
+      hack: t.hack, seed: t.seed,
+      manual: true, testClock: true,
+      settings: { [t.hack]: t.settings || {} },
+      images: { gallery: t.image ? [t.image] : [], screenshot: false,
+                fallback: t.image },
+    });
+    await started;
+    const out = [];
+    const c = document.createElement('canvas');
+    let done = 0;
+    for (const f of t.frames.slice().sort((a, b) => a - b)) {
+      if (ss.step(f - done) < 0 && f > done) throw new Error('hack died');
+      done = f;
+      const px = ss.pixels();
+      c.width = px.width; c.height = px.height;
+      const ctx = c.getContext('2d');
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(px.data.buffer),
+                                     px.width, px.height), 0, 0);
+      out.push({ frame: f, png: c.toDataURL('image/png') });
+    }
+    ss.destroy();
+    return out;
+  };
+</script>
