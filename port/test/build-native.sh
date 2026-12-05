@@ -17,15 +17,25 @@ UP=$PORT/../upstream/xscreensaver
 make -s build/hacklist.mk >/dev/null
 GL_HACKS=" $(sed -n 's/^HACKS_GL *:= *//p' build/hacklist.mk) "
 
+# Clang, like emcc: C leaves the order in which function arguments are
+# evaluated unspecified, and gcc and clang differ.  Hacks that write
+# f(random(), random()) would otherwise draw different things natively.
+CC=${NATIVE_CC:-clang}
+if [ -f "$NAT/cc" ] && [ "$(cat "$NAT/cc")" != "$CC" ]; then
+  echo "native build was configured with $(cat "$NAT/cc"); delete $NAT to switch" >&2
+  exit 1
+fi
+
 if [ ! -f "$SRC/config.status" ]; then
   rm -rf "$SRC"
   mkdir -p "$NAT"
   cp -a "$UP" "$SRC"
-  (cd "$SRC" && ./configure --with-glx --without-gtk --without-motif \
+  (cd "$SRC" && CC="$CC" ./configure --with-glx --without-gtk --without-motif \
      --without-pam --without-systemd --without-wayland \
      --without-record-animation --without-login-manager --without-gle \
      > "$NAT/configure.log" 2>&1) || true
   [ -f "$SRC/hacks/Makefile" ] || { tail -30 "$NAT/configure.log"; exit 1; }
+  echo "$CC" > "$NAT/cc"
 fi
 
 make -s -C "$SRC/utils" -j8 >/dev/null
@@ -37,8 +47,8 @@ WRAPS="-Wl,--wrap=ya_rand_init -Wl,--wrap=gettimeofday -Wl,--wrap=time \
  -Wl,--wrap=xscreensaver_function_table"
 
 HOOK_FLAGS="-g -O2 $(pkg-config --cflags xft) -DSTANDALONE -DHAVE_CONFIG_H -I$SRC -I$SRC/hacks -I$SRC/utils"
-gcc $HOOK_FLAGS -c test/native-hooks.c -o "$NAT/hooks.o"
-gcc $HOOK_FLAGS -DUSE_GL -c test/native-hooks.c -o "$NAT/hooks-gl.o"
+$CC $HOOK_FLAGS -c test/native-hooks.c -o "$NAT/hooks.o"
+$CC $HOOK_FLAGS -DUSE_GL -c test/native-hooks.c -o "$NAT/hooks-gl.o"
 
 mkdir -p "$NAT/bin"
 for h in "$@"; do

@@ -181,13 +181,22 @@ test/run.py                # or: test/run.py substrate gears
 Today the X11 hacks match native pixel for pixel; GL hacks differ only along
 polygon edges (SSIM above 0.998).
 
-## Adding a hack
+## Which hacks are built
 
-Add its name to `HACKS_X11` (for `hacks/*.c`) or `HACKS_GL` (for
-`hacks/glx/*.c`) in the `Makefile`. If it is built from more than one
-source file, list the others in `EXTRA_SRC_<name>` (see `hacks/Makefile.in`
-or `hacks/glx/Makefile.in` for what the native build links). Add it to
-`test/hacks.json` too.
+Every hack upstream builds natively, minus `tools/skip-hacks.txt`.
+`tools/gen-hacklist.py` reads the link rules in upstream's
+`hacks/Makefile.in` and `hacks/glx/Makefile.in` and writes
+`build/hacklist.mk`: `HACKS_X11`, `HACKS_GL`, and `EXTRA_SRC_<name>` for
+hacks built from several files. A new upstream hack is picked up
+automatically. `make HACKS="a b"` builds a subset.
+
+Upstream bugs that only bite in wasm get a header in `src/hackfix/`,
+forced into that hack with `CFLAGS_<name>` in the Makefile.
+
+To check every hack against native, not only the curated list in
+`test/hacks.json`: `test/run.py --all`. To check that every hack starts
+and draws: run `test/run-wasm.js` over all of them and summarize with
+`test/smoke-report.py`.
 
 ## Known gaps
 
