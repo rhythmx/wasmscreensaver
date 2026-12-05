@@ -1,0 +1,42 @@
+{
+  "size": [
+    320,
+    200
+  ],
+  "seed": 1,
+  "defaults": {
+    "frames": [
+      1,
+      30,
+      100,
+      300
+    ],
+    "min_ssim": 0.99
+  },
+  "hacks": {
+    "substrate": {
+      "min_ssim": 0.999
+    },
+    "rdbomb": {
+      "min_ssim": 0.999
+    },
+    "xmatrix": {
+      "min_ssim": 0.999
+    },
+    "gears": {},
+    "decayscreen": {
+      "settings": {
+        "grabDesktopImages": "False",
+        "chooseRandomImages": "True"
+      },
+      "min_ssim": 0.999
+    },
+    "glslideshow": {
+      "settings": {
+        "grabDesktopImages": "False",
+        "chooseRandomImages": "True"
+      }
+    }
+  },
+  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence."
+}

@@ -170,8 +170,10 @@ LDFLAGS := $(LDOPT) \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
   -Wl,--wrap=ya_rand_init \
+  -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
+  -Wl,--wrap=screenhack_usleep \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
-  -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_malloc,_free \
+  -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
 
