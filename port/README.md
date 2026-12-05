@@ -82,10 +82,35 @@ example `python3 -m http.server -d web`, then open `index.html`
 | `pixelRatio` | `1` | Canvas pixels per CSS pixel; `"device"` uses `devicePixelRatio` |
 | `base` | `hacks/` next to the loader | Where the hack modules live |
 | `images` | none | Image sources for hacks that load images (see below) |
+| `controls` | `false` | Choose / Next / Settings buttons, shown while the pointer moves |
+| `remember` | `false` | Keep changes made in the settings dialog in `localStorage` |
+| `lock` | `false` | Cosmetic lock screen: `true` or `{"user", "title", "timeout"}` (see below) |
 | `manual` | `false` | Don't animate; run frames with `player.step(n)` and read them with `player.pixels()` |
 | `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for (see Testing) |
 
 The element fires `xscreensaver:start` with `detail.name` when a hack starts.
+
+### Settings dialog
+
+`ss.showSettings(name)` (or the Settings button with `controls: true`) opens
+a dialog built from the hack's options in `hacks.json`: sliders, spin
+boxes, checkboxes, menus and text fields, as in `xscreensaver-settings`.
+Apply restarts the hack; only values that differ from the defaults are kept,
+in the same `{"-option": "value"}` form as the `settings` config.
+
+### Idle saver and lock screen
+
+```js
+XScreenSaver.idle({ idle: 300, hacks: ["substrate", "gears"], lock: true });
+```
+
+starts a saver over the whole page after 300 seconds without input; input
+dismisses it. With `lock`, input first shows an unlock dialog in
+xscreensaver's style instead. **It is only for show:** any password unlocks
+it, and the password field is never read, stored or sent. On a mounted
+saver, `lock` does the same and fires `xscreensaver:unlock` on the element
+(call `preventDefault()` to keep the saver running). `lock-example.html`
+shows both.
 
 ### Images
 
