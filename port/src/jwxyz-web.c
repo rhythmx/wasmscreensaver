@@ -645,6 +645,43 @@ jwxyz_release_native_font (Display *dpy, void *native_font)
   xss_js_release_font ((int) (intptr_t) native_font);
 }
 
+/* XDrawString into a 1-bit Pixmap (flag does this).  jwxyz_draw_string
+   always XPutImages a 32-bit image of the text, which jwxyz-gl.c refuses
+   with a 1-bit GC ("jwxyz_gl_draw_image: bad depths"); Android never runs
+   a hack that does this.  Draw it with a 32-bit GC instead, in white for
+   pixel 1 and black for pixel 0: that is how jwxyz-gl.c stores 1-bit
+   drawables.  Linked with --wrap=jwxyz_draw_string, which catches the
+   reference from jwxyz-gl.c's vtable. */
+int __real_jwxyz_draw_string (Display *, Drawable, GC, int, int,
+                              const char *, size_t, int);
+int
+__wrap_jwxyz_draw_string (Display *dpy, Drawable d, GC gc, int x, int y,
+                          const char *str, size_t len, int utf8_p)
+{
+  if (JWXYZ_VTBL(dpy)->gc_depth (gc) != 1)
+    return __real_jwxyz_draw_string (dpy, d, gc, x, y, str, len, utf8_p);
+
+  const XGCValues *gcv = JWXYZ_VTBL(dpy)->gc_gcv (gc);
+  XGCValues v;
+  unsigned long mask = GCFunction | GCForeground | GCBackground | GCFont;
+  memset (&v, 0, sizeof(v));
+  v.function   = gcv->function;
+  v.foreground = gcv->foreground ? WhitePixel (dpy, 0) : BlackPixel (dpy, 0);
+  v.background = gcv->background ? WhitePixel (dpy, 0) : BlackPixel (dpy, 0);
+  v.font       = gcv->font;
+  if (gcv->clip_mask) {
+    v.clip_mask = gcv->clip_mask;
+    v.clip_x_origin = gcv->clip_x_origin;
+    v.clip_y_origin = gcv->clip_y_origin;
+    mask |= GCClipMask | GCClipXOrigin | GCClipYOrigin;
+  }
+  GC gc32 = XCreateGC (dpy, XRootWindow (dpy, 0), mask, &v);
+  JWXYZ_VTBL(dpy)->gc_gcv (gc32)->antialias_p = gcv->antialias_p;
+  int ret = __real_jwxyz_draw_string (dpy, d, gc32, x, y, str, len, utf8_p);
+  XFreeGC (dpy, gc32);
+  return ret;
+}
+
 void
 jwxyz_render_text (Display *dpy, void *native_font,
                    const char *str, size_t len, Bool utf8, Bool antialias_p,
