@@ -930,6 +930,12 @@ WRAP(glGetIntegerv) (GLenum pname, GLint *v)
 {
   GLfloat f[16];
   if (pname == GL_ACTIVE_TEXTURE) { v[0] = active_wanted; return; }
+  if (pname == GL_TEXTURE_BINDING_2D &&
+      active_wanted == GL_TEXTURE0 + S.active) {
+    /* WebGL would name our stand-in for texture 0. */
+    v[0] = S.units[S.active].bound;
+    return;
+  }
   if (pname == GL_TEXTURE_BINDING_2D) sync_active();
   if (ff_getf (pname, f)) {
     int n = (pname == GL_MODELVIEW_MATRIX || pname == GL_PROJECTION_MATRIX ||
@@ -1021,6 +1027,37 @@ tex_find (GLuint id, int create)
   return t;
 }
 
+/* GL and GLES 1 have a default texture object, named 0, on every unit:
+   many hacks (atlantis, stairs, ...) call glTexImage2D without ever
+   calling glGenTextures/glBindTexture.  WebGL has no such object; binding
+   0 binds nothing, and texImage2D/texParameter then fail with "no texture
+   bound to target".  Stand in for it with a hidden texture per unit,
+   bound whenever the app has 0 bound.  default_live[u] says WebGL really
+   has default_tex[u] bound on unit u (it starts out with nothing). */
+static GLuint default_tex[MAX_UNITS];
+static GLboolean default_live[MAX_UNITS];
+
+/* Bind unit S.active's default texture; the active unit must be synced. */
+static void
+bind_default_tex (void)
+{
+  int u = S.active;
+  if (!default_tex[u]) glGenTextures (1, &default_tex[u]);
+  REAL(glBindTexture) (GL_TEXTURE_2D, default_tex[u]);
+  default_live[u] = GL_TRUE;
+}
+
+/* Before a call that acts on the bound GL_TEXTURE_2D: make sure texture 0
+   means the default texture.  Also syncs the active unit. */
+static void
+tex_target_ready (GLenum target)
+{
+  sync_active();
+  if (target == GL_TEXTURE_2D && active_wanted == GL_TEXTURE0 + S.active &&
+      S.units[S.active].bound == 0 && !default_live[S.active])
+    bind_default_tex();
+}
+
 void
 WRAP(glActiveTexture) (GLenum t)
 {
@@ -1035,7 +1072,11 @@ WRAP(glBindTexture) (GLenum target, GLuint id)
 {
   ff_init();
   sync_active();
-  if (target == GL_TEXTURE_2D) S.units[S.active].bound = id;
+  if (target == GL_TEXTURE_2D && active_wanted == GL_TEXTURE0 + S.active) {
+    S.units[S.active].bound = id;
+    if (id == 0) { bind_default_tex(); return; }
+    default_live[S.active] = GL_FALSE;
+  }
   REAL(glBindTexture) (target, id);
 }
 
@@ -1049,10 +1090,26 @@ WRAP(glDeleteTextures) (GLsizei n, const GLuint *ids)
         S.textures[k] = S.textures[--S.ntextures];
         break;
       }
-    for (int u = 0; u < MAX_UNITS; u++)
-      if (S.units[u].bound == ids[i]) S.units[u].bound = 0;
   }
   REAL(glDeleteTextures) (n, ids);
+  /* Units that had a deleted texture bound revert to texture 0, which in
+     WebGL is "nothing": put the default texture back there. */
+  for (int u = 0; u < MAX_UNITS; u++) {
+    GLuint b = S.units[u].bound;
+    if (!b) continue;
+    for (int i = 0; i < n; i++)
+      if (ids[i] == b) {
+        S.units[u].bound = 0;
+        default_live[u] = GL_FALSE;
+        if (default_tex[u]) {
+          REAL(glActiveTexture) (GL_TEXTURE0 + u);
+          REAL(glBindTexture) (GL_TEXTURE_2D, default_tex[u]);
+          default_live[u] = GL_TRUE;
+          REAL(glActiveTexture) (active_real);
+        }
+        break;
+      }
+  }
 }
 
 static GLenum
@@ -1085,7 +1142,7 @@ WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
                     GLenum format, GLenum type, const void *data)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   /* Desktop-style internal formats (1..4, GL_RGB8, ...) become the
      unsized GLES formats WebGL accepts with unsized external formats. */
   GLenum base = base_format (internal);
@@ -1108,10 +1165,67 @@ WRAP(glTexSubImage2D) (GLenum target, GLint level, GLint x, GLint y,
                        GLsizei w, GLsizei h, GLenum format, GLenum type,
                        const void *data)
 {
-  sync_active();
+  tex_target_ready (target);
   if (format == GL_BGRA_EXT) format = GL_RGBA;
   REAL(glTexSubImage2D) (target, level, x, y, w, h, format, type, data);
   maybe_mipmap (target, level);
+}
+
+/* The canvas is created with alpha: false, so the default framebuffer is
+   RGB.  GLES 1 copies from it into RGBA textures with alpha = 1, but WebGL 2
+   (ES 3 rules) refuses copyTex[Sub]Image when the texture has components
+   the framebuffer lacks: INVALID_OPERATION (noof's screenshot texture).
+
+   Is the read framebuffer the default one? */
+static int
+reading_default_fb (void)
+{
+  GLint fb = 0;
+  REAL(glGetIntegerv) (GL_READ_FRAMEBUFFER_BINDING, &fb);
+  return fb == 0;
+}
+
+static int
+has_alpha (GLenum base)
+{
+  return base == GL_RGBA || base == GL_ALPHA || base == GL_LUMINANCE_ALPHA;
+}
+
+/* For glCopyTexSubImage2D from the default framebuffer into a texture
+   with alpha: blit the region into a scratch RGBA renderbuffer first
+   (blits may convert formats), and copy from there. */
+static void
+copy_sub_via_rgba (GLenum target, GLint level, GLint xo, GLint yo,
+                   GLint x, GLint y, GLsizei w, GLsizei h)
+{
+  static GLuint fbo, rb;
+  static GLsizei rb_w, rb_h;
+  GLint draw_fb = 0;
+  REAL(glGetIntegerv) (GL_DRAW_FRAMEBUFFER_BINDING, &draw_fb);
+  if (!fbo) {
+    glGenFramebuffers (1, &fbo);
+    glGenRenderbuffers (1, &rb);
+  }
+  if (w > rb_w || h > rb_h) {
+    rb_w = w > rb_w ? w : rb_w;
+    rb_h = h > rb_h ? h : rb_h;
+    glBindRenderbuffer (GL_RENDERBUFFER, rb);
+    glRenderbufferStorage (GL_RENDERBUFFER, GL_RGBA8, rb_w, rb_h);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_RENDERBUFFER, rb);
+  }
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+  /* Blits are scissored; copies are not. */
+  GLboolean scissor = REAL(glIsEnabled) (GL_SCISSOR_TEST);
+  if (scissor) REAL(glDisable) (GL_SCISSOR_TEST);
+  glBlitFramebuffer (x, y, x + w, y + h, 0, 0, w, h,
+                     GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (scissor) REAL(glEnable) (GL_SCISSOR_TEST);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, fbo);
+  REAL(glCopyTexSubImage2D) (target, level, xo, yo, 0, 0, w, h);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, draw_fb);
 }
 
 void
@@ -1119,13 +1233,16 @@ WRAP(glCopyTexImage2D) (GLenum target, GLint level, GLenum internal,
                         GLint x, GLint y, GLsizei w, GLsizei h, GLint border)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   GLenum base = base_format (internal);
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
   }
-  REAL(glCopyTexImage2D) (target, level, base, x, y, w, h, border);
+  /* From the RGB default framebuffer, alpha would be 1 anyway. */
+  GLenum copy_fmt = base;
+  if (base == GL_RGBA && reading_default_fb()) copy_fmt = GL_RGB;
+  REAL(glCopyTexImage2D) (target, level, copy_fmt, x, y, w, h, border);
   maybe_mipmap (target, level);
 }
 
@@ -1133,8 +1250,13 @@ void
 WRAP(glCopyTexSubImage2D) (GLenum target, GLint level, GLint xo, GLint yo,
                            GLint x, GLint y, GLsizei w, GLsizei h)
 {
-  sync_active();
-  REAL(glCopyTexSubImage2D) (target, level, xo, yo, x, y, w, h);
+  tex_target_ready (target);
+  tex_info *t = (target == GL_TEXTURE_2D)
+    ? tex_find (S.units[S.active].bound, 0) : NULL;
+  if (t && has_alpha (t->format) && w > 0 && h > 0 && reading_default_fb())
+    copy_sub_via_rgba (target, level, xo, yo, x, y, w, h);
+  else
+    REAL(glCopyTexSubImage2D) (target, level, xo, yo, x, y, w, h);
   maybe_mipmap (target, level);
 }
 
@@ -1142,7 +1264,7 @@ static int
 tex_param (GLenum target, GLenum pname, GLfloat v)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   if (pname == GL_GENERATE_MIPMAP) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->gen_mipmap = v != 0;
@@ -1265,8 +1387,10 @@ current_key (GLenum prim)
   k |= (ff_key) cm << 21;
   for (int u = 0; u < MAX_UNITS; u++) {
     tex_unit *t = &S.units[u];
-    if (!t->tex2d || !t->bound) continue;
+    if (!t->tex2d) continue;
     tex_info *ti = tex_find (t->bound, 0);
+    /* Texture 0 counts once it has an image (see default_tex). */
+    if (!t->bound && !(default_live[u] && ti)) continue;
     unsigned bits = 1 | (env_code (t->env_mode) << 1) |
                     (fmt_code (ti ? ti->format : GL_RGBA) << 4);
     k |= (ff_key) bits << (32 + 8*u);

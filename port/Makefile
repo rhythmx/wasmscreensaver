@@ -146,6 +146,12 @@ $(call objname,lib,$(1)): $(1) $(wildcard src/*.h) | $(OBJ)/lib
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
 
+# Android builds jwzgles.c (like everything) with -DHAVE_GLSL, meaning the
+# GL underneath is GLES 2+: that drops its "width must be a power of 2"
+# asserts on glTexImage, which klondike and others trip.  WebGL 2 takes
+# any size.  Only jwzgles.c gets it, so hacks keep their GLES 1 paths.
+$(call objname,lib,$(UP)/jwxyz/jwzgles.c): CFLAGS += -DHAVE_GLSL=1 -DHAVE_GLES3=1
+
 $(OBJ)/lib $(OBJ)/hacks $(OUT):
 	mkdir -p $@
 
@@ -178,7 +184,7 @@ LDFLAGS := $(LDOPT) \
   -sFILESYSTEM=0 \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
-  -Wl,--wrap=screenhack_usleep \
+  -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
