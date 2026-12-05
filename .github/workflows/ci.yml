@@ -1,0 +1,76 @@
+# Builds the web port with the pinned Emscripten image (port/Dockerfile),
+# checks every hack against the stock native X11 build (port/test/run.py),
+# and publishes the demo page.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build the pinned Emscripten image
+        run: docker build -t wasmss-build port
+
+      - name: Build the web port
+        run: |
+          docker run --rm -v "$PWD":/src -w /src/port wasmss-build \
+            make -j"$(nproc)"
+          sudo chown -R "$(id -u):$(id -g)" port
+
+      - name: Install native build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb \
+            libxt-dev libxmu-dev libxft-dev libxi-dev libxrandr-dev \
+            libxinerama-dev libgl-dev libglu1-mesa-dev libgl1-mesa-dri \
+            libgdk-pixbuf-2.0-dev libjpeg-dev libpng-dev libxml2-dev \
+            gettext intltool python3-numpy python3-pil
+          cd port/test && npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+
+      - name: Compare against native
+        run: python3 port/test/run.py
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-report
+          path: port/build/test/
+
+      - name: Upload demo site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: port/web
+
+  # Needs Settings > Pages > Source: "GitHub Actions" (and a plan that
+  # allows Pages on private repositories).  Until then this job is skipped
+  # in effect: it fails without failing the workflow.
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

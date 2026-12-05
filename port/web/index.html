@@ -21,6 +21,8 @@
   const config = {
     selector: !q.get('hack'),
     duration: 60,
+    controls: true,   // Choose / Next / Settings buttons on pointer move
+    remember: true,   // keep settings changes in localStorage
     // Pictures for hacks that use them (decayscreen, glslideshow, ...).
     images: {
       gallery: q.get('gallery') || 'test-images/gallery.json',

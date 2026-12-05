@@ -282,7 +282,46 @@
 .xss-prompt div { display: flex; gap: 8px; }
 .xss-prompt button { padding: 6px 14px; border: 1px solid #555; border-radius: 4px;
   background: #222; color: #eee; font: inherit; cursor: pointer; }
-.xss-prompt button:first-child { background: #2a4a7a; border-color: #4a7ac0; }`;
+.xss-prompt button:first-child { background: #2a4a7a; border-color: #4a7ac0; }
+.xss-controls { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px;
+  opacity: 0; transition: opacity .3s; z-index: 2; }
+.xss-root.xss-active .xss-controls, .xss-controls:focus-within { opacity: 1; }
+.xss-controls button, .xss-settings button { padding: 4px 10px; border: 1px solid #555;
+  border-radius: 4px; background: rgba(20,20,20,.85); color: #eee;
+  font: 13px/1.4 sans-serif; cursor: pointer; }
+.xss-settings { position: absolute; inset: 0; overflow: auto; z-index: 3;
+  padding: 16px; background: rgba(0,0,0,.9); color: #ddd;
+  font: 13px/1.4 sans-serif; }
+.xss-settings h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.xss-settings .xss-author { margin: 0 0 8px; color: #999; font-size: 12px; }
+.xss-settings .xss-desc { margin: 0 0 12px; color: #bbb; max-width: 60em; }
+.xss-settings form { display: grid; grid-template-columns: max-content 1fr;
+  gap: 8px 12px; align-items: center; max-width: 36em; }
+.xss-settings label { color: #ccc; }
+.xss-settings .xss-range { display: flex; align-items: center; gap: 6px;
+  color: #888; font-size: 11px; }
+.xss-settings .xss-range input { flex: 1; }
+.xss-settings input[type=text], .xss-settings input[type=number],
+.xss-settings select { background: #222; color: #eee; border: 1px solid #555;
+  border-radius: 3px; padding: 2px 4px; font: inherit; }
+.xss-settings .xss-buttons { display: flex; gap: 8px; margin-top: 16px; }
+.xss-settings .xss-buttons button:last-child { background: #2a4a7a; border-color: #4a7ac0; }
+.xss-lock { position: absolute; inset: 0; z-index: 4; display: flex;
+  align-items: center; justify-content: center; }
+.xss-lock form { min-width: 280px; padding: 20px 24px; border: 1px solid #666;
+  background: #1c1c1c; color: #ddd; font: 14px/1.4 sans-serif;
+  box-shadow: 0 8px 32px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 10px; }
+.xss-lock h2 { margin: 0; font-size: 18px; font-weight: 600; color: #fff; }
+.xss-lock .xss-sub { margin: 0; color: #999; font-size: 12px; }
+.xss-lock label { display: grid; grid-template-columns: 6em 1fr; align-items: center; gap: 8px; }
+.xss-lock input { background: #000; color: #eee; border: 1px solid #555;
+  padding: 4px 6px; font: inherit; }
+.xss-lock .xss-timer { height: 4px; background: #333; }
+.xss-lock .xss-timer div { height: 100%; background: #4a7ac0; width: 100%;
+  transition: width linear; }
+.xss-lock button { align-self: flex-end; padding: 4px 14px; border: 1px solid #4a7ac0;
+  border-radius: 4px; background: #2a4a7a; color: #eee; font: inherit; cursor: pointer; }
+.xss-idle { position: fixed; inset: 0; z-index: 2147483000; }`;
 
   function injectStyle() {
     if (document.getElementById('xss-style')) return;
@@ -290,6 +329,50 @@
     st.id = 'xss-style';
     st.textContent = STYLE;
     document.head.appendChild(st);
+  }
+
+  const STORAGE_KEY = 'xscreensaver:settings';
+
+  /* The settings dialog edits a hack's options from hacks.json.  Values are
+     kept as the hack's command-line options ("-speed": "2"), the same form
+     the `settings` config takes, and only those that differ from the
+     defaults are stored. */
+
+  function isInt(o) {
+    return [o.low, o.high, o.default].every((v) => v === undefined || Number.isInteger(v));
+  }
+
+  // Slider position (0..1000) <-> option value.  "invert" sliders run from
+  // high to low (a delay shown as a frame rate); "ratio" ones are
+  // logarithmic so that 1.0 sits near the middle, as in xscreensaver-settings.
+  function sliderToValue(o, pos) {
+    let t = pos / 1000;
+    if (o.convert === 'invert') t = 1 - t;
+    let v = o.convert === 'ratio' && o.low > 0
+      ? o.low * Math.pow(o.high / o.low, t)
+      : o.low + (o.high - o.low) * t;
+    return isInt(o) ? Math.round(v) : +v.toPrecision(3);
+  }
+
+  function valueToSlider(o, v) {
+    let t = o.convert === 'ratio' && o.low > 0
+      ? Math.log(v / o.low) / Math.log(o.high / o.low)
+      : (v - o.low) / ((o.high - o.low) || 1);
+    if (o.convert === 'invert') t = 1 - t;
+    return Math.round(Math.min(1, Math.max(0, t)) * 1000);
+  }
+
+  function splitChoice(option) {
+    if (!option) return null;
+    const i = option.indexOf(' ');
+    return i < 0 ? [option, true] : [option.slice(0, i), option.slice(i + 1)];
+  }
+
+  function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    Object.assign(e, props || {});
+    for (const k of kids) if (k != null) e.append(k);
+    return e;
   }
 
   class Player {
@@ -304,6 +387,15 @@
       this.order = [];
       this.generation = 0;
       this.images = new ImageProvider(this.config.images, this.config.seed);
+
+      if (this.config.remember) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+          this.config.settings = Object.assign({}, this.config.settings, saved);
+        } catch (e) { /* storage unavailable */ }
+      }
+      if (this.config.controls) this._addControls();
+      if (this.config.lock) this._armLock();
 
       this.resizeObserver = new ResizeObserver(() => this._resize());
       this.resizeObserver.observe(this.el);
@@ -466,6 +558,193 @@
       this.el.appendChild(p);
     }
 
+    /* Shows the settings dialog for a hack (default: the running one),
+       filled in from `values` or the current settings.  Apply restarts the
+       hack with the new settings. */
+    showSettings(name, values) {
+      name = name || (this.current && this.current.name) || this.config.hack;
+      const info = (this.manifest || []).find((h) => h.name === name);
+      if (!info) return;
+      this._clearOverlays();
+      const all = this.config.settings || {};
+      const cur = Object.assign({}, values || all[name] || {});
+      const panel = el('div', { className: 'xss-settings' });
+      const form = el('form');
+      const readers = [];
+
+      for (const o of info.options || []) {
+        const id = `xss-${name}-${o.id}-${readers.length}`;
+        let input;
+        if (o.type === 'number') {
+          const v = o.option in cur ? +cur[o.option] : o.default;
+          if (o.widget === 'slider') {
+            input = el('input', { type: 'range', id, min: 0, max: 1000,
+                                  value: valueToSlider(o, v) });
+            readers.push(() => {
+              const nv = sliderToValue(o, +input.value);
+              return nv === sliderToValue(o, valueToSlider(o, o.default))
+                ? [[o.option, null]] : [[o.option, String(nv)]];
+            });
+            form.append(el('label', { htmlFor: id, textContent: o.label }),
+              el('div', { className: 'xss-range' },
+                 el('span', { textContent: o.lowLabel || '' }), input,
+                 el('span', { textContent: o.highLabel || '' })));
+            continue;
+          }
+          input = el('input', { type: 'number', id, min: o.low, max: o.high,
+                                step: isInt(o) ? 1 : 'any', value: v });
+          readers.push(() => (+input.value === o.default
+            ? [[o.option, null]] : [[o.option, input.value]]));
+        } else if (o.type === 'boolean') {
+          let v = o.default;
+          if (o.optionSet && o.optionSet in cur) v = true;
+          if (o.optionUnset && o.optionUnset in cur) v = false;
+          input = el('input', { type: 'checkbox', id, checked: !!v });
+          readers.push(() => {
+            const out = [];
+            if (o.optionSet) out.push([o.optionSet, input.checked && !o.default ? true : null]);
+            if (o.optionUnset) out.push([o.optionUnset, !input.checked && o.default ? true : null]);
+            return out;
+          });
+        } else if (o.type === 'select') {
+          const parsed = o.choices.map((c) => splitChoice(c.option));
+          const keys = [...new Set(parsed.filter(Boolean).map((p) => p[0]))];
+          input = el('select', { id });
+          let selected = 0;
+          o.choices.forEach((c, i) => {
+            input.append(el('option', { value: i, textContent: c.label }));
+            const p = parsed[i];
+            if (p && p[0] in cur && String(cur[p[0]]) === String(p[1])) selected = i;
+          });
+          input.value = selected;
+          readers.push(() => {
+            const out = keys.map((k) => [k, null]);
+            const p = parsed[+input.value];
+            if (p) out.push(p);
+            return out;
+          });
+        } else if (o.type === 'string' || o.type === 'file') {
+          if (!o.option) continue;
+          input = el('input', { type: 'text', id, value: cur[o.option] || '' });
+          readers.push(() => [[o.option, input.value || null]]);
+        } else {
+          continue;
+        }
+        form.append(el('label', { htmlFor: id, textContent: o.label }), input);
+      }
+
+      const close = () => panel.remove();
+      const apply = () => {
+        const next = Object.assign({}, cur);
+        for (const read of readers) {
+          for (const [k, v] of read()) {
+            if (v === null) delete next[k]; else next[k] = v;
+          }
+        }
+        this.config.settings = Object.assign({}, all, { [name]: next });
+        if (this.config.remember) {
+          try {
+            const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+            saved[name] = next;
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+          } catch (e) { /* storage unavailable */ }
+        }
+        close();
+        this.load(name);
+      };
+      form.onsubmit = (e) => { e.preventDefault(); apply(); };
+
+      const desc = (info.description || '').split('\n\n')[0];
+      panel.append(
+        el('h2', { textContent: info.title || name }),
+        el('p', { className: 'xss-author', textContent: info.author || '' }),
+        desc ? el('p', { className: 'xss-desc', textContent: desc }) : null,
+        form,
+        el('div', { className: 'xss-buttons' },
+           el('button', { type: 'button', textContent: 'Defaults', onclick: () => this.showSettings(name, {}) }),
+           el('button', { type: 'button', textContent: 'Cancel', onclick: close }),
+           el('button', { type: 'button', textContent: 'Apply', onclick: apply })));
+      this.el.appendChild(panel);
+      const first = panel.querySelector('input, select, button');
+      if (first) first.focus();
+    }
+
+    /* Buttons over the corner of the saver, shown while the pointer moves. */
+    _addControls() {
+      const bar = el('div', { className: 'xss-controls' },
+        el('button', { type: 'button', textContent: 'Choose', title: 'Choose a screen saver',
+                       onclick: () => this.showPicker() }),
+        el('button', { type: 'button', textContent: 'Next', title: 'Next screen saver',
+                       onclick: () => { this.config.hack = null; this.next(); } }),
+        el('button', { type: 'button', textContent: 'Settings', title: 'Settings for this screen saver',
+                       onclick: () => this.showSettings() }));
+      this.el.appendChild(bar);
+      let t = 0;
+      this.el.addEventListener('pointermove', () => {
+        this.el.classList.add('xss-active');
+        clearTimeout(t);
+        t = setTimeout(() => this.el.classList.remove('xss-active'), 2000);
+      });
+    }
+
+    /* Cosmetic lock screen.  Any key or click on the saver shows an unlock
+       dialog in the style of xscreensaver's; whatever is typed unlocks it.
+       Nothing is checked, and the password field is never read: it is a
+       look, not security.  Unlocking fires `xscreensaver:unlock` on the
+       element; unless a listener calls preventDefault(), the saver stops.
+
+       lock: true | { user: "name", title: "...", timeout: seconds } */
+    _armLock() {
+      const show = (e) => {
+        if (this.locking || e.target.closest('.xss-controls, .xss-settings, .xss-picker')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.showLock();
+      };
+      this.el.addEventListener('keydown', show, true);
+      this.el.addEventListener('pointerdown', show, true);
+    }
+
+    showLock() {
+      if (this.locking) return;
+      const opts = typeof this.config.lock === 'object' ? this.config.lock : {};
+      const timeout = (opts.timeout || 30) * 1000;
+      const pass = el('input', { type: 'password', autocomplete: 'off',
+                                 name: 'xss-unlock', spellcheck: false });
+      const bar = el('div');
+      const form = el('form', {},
+        el('h2', { textContent: opts.title || 'XScreenSaver' }),
+        el('p', { className: 'xss-sub', textContent: 'This screen is locked.' }),
+        el('label', {}, 'Username', el('input', { type: 'text', readOnly: true,
+                                                  value: opts.user || 'user', tabIndex: -1 })),
+        el('label', {}, 'Password', pass),
+        el('div', { className: 'xss-timer' }, bar),
+        el('button', { type: 'submit', textContent: 'Unlock' }));
+      const dlg = el('div', { className: 'xss-lock' }, form);
+      this.locking = dlg;
+
+      const close = () => {
+        clearTimeout(this.lockTimer);
+        pass.value = '';
+        dlg.remove();
+        this.locking = null;
+      };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        close();
+        const ev = new CustomEvent('xscreensaver:unlock', { cancelable: true });
+        if (this.el.dispatchEvent(ev)) this.stop();
+      };
+      form.onkeydown = (e) => { if (e.key === 'Escape') close(); };
+      this.el.appendChild(dlg);
+      pass.focus();
+      requestAnimationFrame(() => {
+        bar.style.transitionDuration = timeout + 'ms';
+        bar.style.width = '0%';
+      });
+      this.lockTimer = setTimeout(close, timeout);
+    }
+
     stop() {
       this.generation++;
       this._teardown();
@@ -531,7 +810,7 @@
     }
 
     _clearOverlays() {
-      this.el.querySelectorAll('.xss-msg, .xss-picker').forEach((n) => n.remove());
+      this.el.querySelectorAll('.xss-msg, .xss-picker, .xss-settings').forEach((n) => n.remove());
     }
 
     /* Resolves true or false from a two-button overlay. */
@@ -589,7 +868,56 @@
     }
   }
 
-  global.XScreenSaver = { mount, Player };
+  /* Runs a saver over the whole page after `idle` seconds without input,
+     like a desktop screen saver.  Input dismisses it, or with `lock` set,
+     brings up the (cosmetic) unlock dialog first.  Returns a function
+     that turns it off. */
+  function idle(config) {
+    config = Object.assign({ idle: 300 }, config || {});
+    let timer = 0, player = null, box = null;
+    const dismiss = () => {
+      if (!player) return;
+      player.destroy();
+      box.remove();
+      player = box = null;
+    };
+    const start = () => {
+      box = el('div', { className: 'xss-idle' });
+      document.body.appendChild(box);
+      player = new Player(box, config);
+      box.addEventListener('xscreensaver:unlock', (e) => {
+        e.preventDefault();
+        dismiss();
+        arm();
+      });
+    };
+    const arm = () => {
+      clearTimeout(timer);
+      if (!player) timer = setTimeout(start, config.idle * 1000);
+    };
+    const activity = (e) => {
+      if (player && config.lock) {
+        if (e.type === 'keydown' || e.type === 'pointerdown') player.showLock();
+        return;
+      }
+      if (player) {
+        // Ignore the small pointer jitter some devices report at rest.
+        if (e.type === 'pointermove' && Math.abs(e.movementX) + Math.abs(e.movementY) < 4) return;
+        dismiss();
+      }
+      if (!player) arm();
+    };
+    const events = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'];
+    for (const t of events) document.addEventListener(t, activity, { passive: true });
+    arm();
+    return () => {
+      clearTimeout(timer);
+      dismiss();
+      for (const t of events) document.removeEventListener(t, activity);
+    };
+  }
+
+  global.XScreenSaver = { mount, idle, Player };
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', autoMount);
   } else {

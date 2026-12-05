@@ -1,3 +1,4 @@
 /build/
 /web/hacks/
 __pycache__/
+/test/node_modules/

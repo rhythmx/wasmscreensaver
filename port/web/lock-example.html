@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xscreensaver: idle saver with lock screen</title>
+<style>
+  body { margin: 0; padding: 2em; font: 16px/1.5 sans-serif; background: #f4f1ea; color: #222; }
+</style>
+</head>
+<body>
+<h1>An ordinary page</h1>
+<p>Leave this page alone for 10 seconds and a screen saver starts over it.
+Then click or press a key: a lock dialog appears. Any password unlocks it.
+Nothing is checked or sent anywhere; the lock is only for show.</p>
+<script src="xscreensaver.js"></script>
+<script>
+  XScreenSaver.idle({
+    idle: 10,
+    hacks: ['substrate', 'xmatrix', 'gears', 'rdbomb'],
+    duration: 30,
+    lock: { user: 'guest' },
+  });
+</script>
+</body>
+</html>
