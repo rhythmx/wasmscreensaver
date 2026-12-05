@@ -36,7 +36,24 @@
         "grabDesktopImages": "False",
         "chooseRandomImages": "True"
       }
-    }
+    },
+    "klein": {},
+    "hypertorus": {},
+    "etruscanvenus": {},
+    "projectiveplane": {},
+    "romanboy": {},
+    "cubocteversion": {},
+    "hopffibration": {},
+    "platonicfolding": {},
+    "sphereeversion": {
+      "min_ssim": 0.98
+    },
+    "cityflow": {},
+    "flurry": {},
+    "quasicrystal": {
+      "min_ssim": 0.9
+    },
+    "vfeedback": {}
   },
   "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence."
 }
