@@ -250,9 +250,15 @@ def main():
                     help='also survey every hack not in test/hacks.json')
     ap.add_argument('--no-build', action='store_true',
                     help='skip rebuilding the native hacks')
+    ap.add_argument('--frames',
+                    help='comma-separated frames to capture, overriding '
+                         'test/hacks.json (for debugging)')
     args = ap.parse_args()
 
     tests = [t for t in load_config(args.all) if not args.hacks or t['hack'] in args.hacks]
+    if args.frames:
+        for t in tests:
+            t['frames'] = [int(f) for f in args.frames.split(',')]
     if not tests:
         sys.exit('no such hack in test/hacks.json')
 
