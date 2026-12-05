@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Embedding example</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 760px; margin: 40px auto; }
+  .box { height: 320px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>Embedding example</h1>
+<p>One script tag, and a config on any element:</p>
+<div class="box" data-xscreensaver='{
+  "hacks": ["substrate"],
+  "duration": 30,
+  "settings": { "substrate": { "-circle-percent": "40" } }
+}'></div>
+<p>The config can also be the URL of a JSON file, for example
+<code>data-xscreensaver="saver.json"</code>.</p>
+<script src="xscreensaver.js"></script>
+</body>
+</html>

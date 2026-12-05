@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xscreensaver for the web</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #saver { position: fixed; inset: 0; }
+</style>
+</head>
+<body>
+<!-- Config can be inline JSON (as here) or the URL of a JSON file.
+     Add ?hack=NAME to the page URL to run one hack directly. -->
+<div id="saver"></div>
+<script src="xscreensaver.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const config = { selector: !q.get('hack'), duration: 60 };
+  if (q.get('hack')) config.hack = q.get('hack');
+  if (q.get('seed')) config.seed = +q.get('seed');
+  if (q.get('fps')) config.fps = true;
+  window.saver = XScreenSaver.mount('#saver', config);
+</script>
+</body>
+</html>
