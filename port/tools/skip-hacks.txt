@@ -1,0 +1,3 @@
+# Hacks not built for the web, one per line, with the reason.
+extrusion       # needs the GLE extrusion library
+mapscroller     # downloads map tiles over HTTP with its own Xt event loop

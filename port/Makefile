@@ -18,19 +18,22 @@ OBJ     ?= build/obj
 CC      := emcc
 AR      := emar
 
-HACKS_X11 := substrate rdbomb xmatrix decayscreen
-HACKS_GL  := gears glslideshow
-HACKS     := $(HACKS_X11) $(HACKS_GL)
+# The hack list and each hack's extra sources come from upstream's
+# Makefile.in link rules (tools/gen-hacklist.py), minus tools/skip-hacks.txt.
+# `make HACKS="a b"` builds a subset.
+HACKLIST := build/hacklist.mk
+-include $(HACKLIST)
+HACKS     ?= $(HACKS_X11) $(HACKS_GL)
 
-# Hacks built from more than one source file (see hacks/Makefile.in and
-# hacks/glx/Makefile.in for the native equivalents).
-EXTRA_SRC_gears := $(UP)/hacks/glx/normals.c $(UP)/hacks/glx/involute.c
 
 # Bundled images: hacks include "images/gen/NAME_png.h", generated from
 # hacks/images/NAME.png by upstream's bin2c.  We generate them under build/.
 GEN     := build/gen
-IMAGES  := $(wildcard $(UP)/hacks/images/*.png)
-GEN_HDRS := $(patsubst $(UP)/hacks/images/%.png,$(GEN)/images/gen/%_png.h,$(IMAGES))
+# Some live in subdirectories (images/bubbles/...), but all go to gen/.
+# GL hacks include "../images/gen/...", hence -I$(GEN)/glx.
+IMAGES  := $(shell find $(UP)/hacks/images -name '*.png')
+GEN_HDRS := $(foreach p,$(IMAGES),$(GEN)/images/gen/$(notdir $(p:.png=))_png.h) \
+            $(GEN)/m6502.h $(GEN)/molecules.h
 
 DEBUG   ?= 0
 ifeq ($(DEBUG),1)
@@ -65,6 +68,7 @@ INCS := \
   -Isrc \
   -Ithird_party \
   -I$(GEN) \
+  -I$(GEN)/glx \
   -I$(UP) \
   -I$(UP)/utils \
   -I$(UP)/jwxyz \
@@ -107,6 +111,7 @@ COMMON_SRC := \
   $(UP)/utils/resources.c \
   $(UP)/utils/spline.c \
   $(UP)/utils/textclient-mobile.c \
+  $(UP)/utils/thread_util.c \
   $(UP)/utils/usleep.c \
   $(UP)/utils/utf8wc.c \
   $(UP)/utils/xft.c \
@@ -120,6 +125,8 @@ COMMON_SRC := \
 GL_COMMON_SRC := \
   $(UP)/hacks/glx/fps-gl.c \
   $(UP)/hacks/glx/gllist.c \
+  $(UP)/hacks/glx/glsl-utils.c \
+  $(UP)/hacks/glx/triangle.c \
   $(UP)/hacks/glx/gltrackball.c \
   $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
@@ -195,9 +202,27 @@ endef
 $(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,)))
 $(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL)))
 
-$(GEN)/images/gen/%_png.h: $(UP)/hacks/images/%.png
+$(HACKLIST): tools/gen-hacklist.py tools/skip-hacks.txt Makefile \
+             $(UP)/hacks/Makefile.in $(UP)/hacks/glx/Makefile.in
 	@mkdir -p $(dir $@)
-	$(UP)/utils/bin2c $< $@
+	python3 tools/gen-hacklist.py --up $(UP) \
+	  --common "$(COMMON_SRC) $(GL_COMMON_SRC)" \
+	  --skip tools/skip-hacks.txt -o $@
+
+define png_rule
+$(GEN)/images/gen/$(notdir $(1:.png=))_png.h: $(1)
+	@mkdir -p $$(dir $$@) $(GEN)/glx
+	$(UP)/utils/bin2c $$< $$@
+endef
+$(foreach p,$(IMAGES),$(eval $(call png_rule,$(p))))
+
+# Text assets that upstream turns into headers with shell scripts.
+$(GEN)/m6502.h: $(wildcard $(UP)/hacks/images/m6502/*.asm)
+	@mkdir -p $(dir $@)
+	UTILS_SRC=$(abspath $(UP)/utils) sh $(UP)/hacks/m6502.sh $(abspath $@) $^
+$(GEN)/molecules.h: $(wildcard $(UP)/hacks/images/molecules/*.pdb)
+	@mkdir -p $(dir $@)
+	UTILS_SRC=$(abspath $(UP)/utils) sh $(UP)/hacks/glx/molecules.sh $(abspath $@) $^
 
 all: $(HACKS) $(OUT)/hacks.json
 

@@ -22,7 +22,11 @@ const { chromium } = require('playwright');
     page.on('pageerror', (e) => log.push('pageerror: ' + e.message));
     try {
       await page.goto(url);
-      const shots = await page.evaluate((t) => window.run(t), job);
+      const shots = await Promise.race([
+        page.evaluate((t) => window.run(t), job),
+        new Promise((_, no) => setTimeout(() => no(new Error('timeout')),
+                                          job.timeout || 60000)),
+      ]);
       for (const s of shots) {
         const file = `${job.out}-${String(s.frame).padStart(4, '0')}.png`;
         fs.writeFileSync(file, Buffer.from(s.png.split(',')[1], 'base64'));
