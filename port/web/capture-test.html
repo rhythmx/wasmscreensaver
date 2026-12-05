@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Capture test</title>
+<style>body{font:20px/1.4 system-ui,sans-serif;margin:0;background:linear-gradient(90deg,#fde,#def)}
+h1{font-size:64px;margin:40px} #ss{position:fixed;inset:0}</style></head>
+<body><h1>Some page content to melt</h1><p style="margin:40px">The decayscreen hack should start from a picture of this page.</p>
+<div id="ss"></div>
+<script src="xscreensaver.js"></script>
+<script>window.saver = XScreenSaver.mount('#ss', { hack: 'decayscreen', seed: 1,
+  images: { screenshot: 'tab', fallback: 'test-images/bars.jpg' } });</script>
+</body></html>

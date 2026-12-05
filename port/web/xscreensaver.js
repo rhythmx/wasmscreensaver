@@ -30,6 +30,18 @@
  *   pixelRatio 1                        canvas pixels per CSS pixel;
  *                                       "device" = window.devicePixelRatio
  *   base       URL of the hack modules (default: hacks/ next to this file)
+ *   images     where hacks that use pictures get them (decayscreen,
+ *              glslideshow and ~25 others):
+ *     gallery    ["a.jpg", ...] or "photos.json"   photos to show; must be
+ *                same-origin or served with CORS headers.  A JSON file
+ *                holds an array of URLs (or {"images": [...]}), resolved
+ *                relative to the JSON file.
+ *     screenshot false | "ask" | "tab"   "ask" offers a button that starts
+ *                the browser's screen-capture prompt; "tab" does the same
+ *                but suggests capturing this page.  One capture is taken,
+ *                then the stream is stopped.  Default false.
+ *     fallback   "desk.jpg"   used in place of a screenshot when capture is
+ *                off, declined or unsupported
  */
 (function (global) {
   'use strict';
@@ -61,17 +73,193 @@
     return factories.get(url);
   }
 
+  function toText(obj) {
+    let out = '';
+    for (const [k, v] of Object.entries(obj)) {
+      const val = (v === true) ? 'True' : (v === false) ? 'False' : String(v);
+      out += k.replace(/[\t\n]/g, '') + '\t' + val.replace(/[\t\n]/g, ' ') + '\n';
+    }
+    return out;
+  }
+
+  /* Supplies pictures to hacks.  Native xscreensaver runs
+     xscreensaver-getimage, which grabs the desktop or picks a file; here
+     the page configures a gallery and/or a one-time screen capture, and we
+     keep decoded images ready so the hack can take one synchronously. */
+  class ImageProvider {
+    constructor(cfg, seed) {
+      this.cfg = Object.assign({ gallery: null, screenshot: false,
+                                 fallback: null }, cfg || {});
+      this.seeded = !!seed;
+      this.urls = null;        // gallery URLs, once resolved
+      this.next = 0;           // next gallery index
+      this.ready = [];         // [{ bitmap, name }]
+      this.filling = null;
+      this.shot = null;        // { bitmap, name } screenshot or fallback
+      this.asked = false;
+    }
+
+    get hasGallery() { return !!this.cfg.gallery; }
+    get hasScreenshot() { return !!(this.cfg.screenshot || this.cfg.fallback); }
+
+    /* Resource defaults for hacks: the hack's own defaults still win. */
+    baseSettings() {
+      return { grabDesktopImages: this.hasScreenshot,
+               chooseRandomImages: this.hasGallery };
+    }
+
+    async _resolveGallery() {
+      if (this.urls) return this.urls;
+      let g = this.cfg.gallery, base = location.href;
+      if (typeof g === 'string') {
+        base = new URL(g, location.href).href;
+        try {
+          const j = await (await fetch(base)).json();
+          g = Array.isArray(j) ? j : (j.images || []);
+        } catch (e) {
+          console.warn('xscreensaver: could not read gallery ' + base, e);
+          g = [];
+        }
+      }
+      this.urls = (g || []).map((u) => new URL(u, base).href);
+      if (!this.seeded) {
+        for (let i = this.urls.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [this.urls[i], this.urls[j]] = [this.urls[j], this.urls[i]];
+        }
+      }
+      return this.urls;
+    }
+
+    async _loadBitmap(url) {
+      const r = await fetch(url, { mode: 'cors' });
+      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      return createImageBitmap(await r.blob());
+    }
+
+    /* Keep two gallery images decoded and waiting. */
+    _fill() {
+      if (this.filling || !this.hasGallery) return this.filling;
+      this.filling = (async () => {
+        const urls = await this._resolveGallery();
+        let tries = 0;
+        while (this.ready.length < 2 && urls.length && tries < urls.length) {
+          const url = urls[this.next++ % urls.length];
+          try {
+            const bitmap = await this._loadBitmap(url);
+            this.ready.push({ bitmap, name: decodeURIComponent(
+              url.split('/').pop().split('?')[0]) });
+            tries = 0;
+          } catch (e) {
+            console.warn('xscreensaver: could not load image ' + url +
+                         ' (is it served with CORS headers?)', e);
+            tries++;
+          }
+        }
+        this.filling = null;
+      })();
+      return this.filling;
+    }
+
+    async _capture(player) {
+      const mode = this.cfg.screenshot;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia)
+        throw new Error('screen capture not supported');
+      const tab = mode === 'tab';
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: tab ? { displaySurface: 'browser' } : true,
+        audio: false,
+        preferCurrentTab: tab,
+        selfBrowserSurface: tab ? 'include' : 'exclude',
+      });
+      // Like X11 xscreensaver unmapping its window before grabbing: get
+      // out of the way so the capture shows the page, not us.
+      const vis = player.el.style.visibility;
+      player.el.style.visibility = 'hidden';
+      try {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.srcObject = stream;
+        await video.play();
+        await new Promise((r) => setTimeout(r, 300));
+        return await createImageBitmap(video);
+      } finally {
+        stream.getTracks().forEach((t) => t.stop());
+        player.el.style.visibility = vis;
+      }
+    }
+
+    /* Called before starting a hack that uses images.  May ask the user
+       (once) to allow screen capture. */
+    async prepare(player) {
+      const work = [this._fill()];
+      if (this.cfg.screenshot && !this.shot && !this.asked) {
+        this.asked = true;
+        const ok = await player._prompt(
+          this.cfg.screenshot === 'tab'
+            ? 'This screen saver works on a picture of the page.'
+            : 'This screen saver works on a picture of your screen.',
+          'Allow screen capture', 'Skip');
+        if (ok) {
+          try {
+            this.shot = { bitmap: await this._capture(player),
+                          name: 'screenshot' };
+          } catch (e) {
+            console.warn('xscreensaver: screen capture unavailable:', e.message);
+          }
+        }
+      }
+      if (!this.shot && this.cfg.fallback) {
+        try {
+          const url = new URL(this.cfg.fallback, location.href).href;
+          this.shot = { bitmap: await this._loadBitmap(url), name: 'fallback' };
+        } catch (e) {
+          console.warn('xscreensaver: could not load fallback image', e);
+        }
+      }
+      await Promise.all(work);
+    }
+
+    _pixels(bitmap, w, h, cover) {
+      const s = cover ? Math.max(w / bitmap.width, h / bitmap.height)
+                      : Math.min(w / bitmap.width, h / bitmap.height, 1);
+      const dw = cover ? w : Math.max(1, Math.round(bitmap.width * s));
+      const dh = cover ? h : Math.max(1, Math.round(bitmap.height * s));
+      const c = new OffscreenCanvas(dw, dh);
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingQuality = 'high';
+      if (cover) {
+        const sw = bitmap.width * s, sh = bitmap.height * s;
+        ctx.drawImage(bitmap, (w - sw) / 2, (h - sh) / 2, sw, sh);
+      } else {
+        ctx.drawImage(bitmap, 0, 0, dw, dh);
+      }
+      return { data: ctx.getImageData(0, 0, dw, dh).data, width: dw, height: dh };
+    }
+
+    /* Synchronous: called from inside the hack's frame. */
+    take(screenshot, w, h) {
+      if (screenshot) {
+        if (!this.shot) return null;
+        return Object.assign(this._pixels(this.shot.bitmap, w, h, true),
+                             { name: this.shot.name });
+      }
+      const img = this.ready.shift();
+      this._fill();
+      if (!img) return null;
+      const out = Object.assign(this._pixels(img.bitmap, w, h, false),
+                                { name: img.name });
+      img.bitmap.close();
+      return out;
+    }
+  }
+
   function settingsText(config, name) {
     const all = Object.assign({},
       (config.settings && config.settings['*']) || {},
       (config.settings && config.settings[name]) || {});
     if (config.fps) all.doFPS = 'True';
-    let out = '';
-    for (const [k, v] of Object.entries(all)) {
-      const val = (v === true) ? 'True' : (v === false) ? 'False' : String(v);
-      out += k.replace(/[\t\n]/g, '') + '\t' + val.replace(/[\t\n]/g, ' ') + '\n';
-    }
-    return out;
+    return toText(all);
   }
 
   const STYLE = `
@@ -86,7 +274,15 @@
 .xss-picker button { display: inline-block; margin: 0 8px 8px 0;
   padding: 6px 12px; border: 1px solid #555; border-radius: 4px;
   background: #222; color: #eee; font: inherit; cursor: pointer; }
-.xss-picker button:hover { background: #333; border-color: #888; }`;
+.xss-picker button:hover { background: #333; border-color: #888; }
+.xss-prompt { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; padding: 16px;
+  background: rgba(0,0,0,.85); color: #ddd; font: 14px/1.4 sans-serif;
+  text-align: center; }
+.xss-prompt div { display: flex; gap: 8px; }
+.xss-prompt button { padding: 6px 14px; border: 1px solid #555; border-radius: 4px;
+  background: #222; color: #eee; font: inherit; cursor: pointer; }
+.xss-prompt button:first-child { background: #2a4a7a; border-color: #4a7ac0; }`;
 
   function injectStyle() {
     if (document.getElementById('xss-style')) return;
@@ -107,6 +303,7 @@
       this.current = null;    // { name, mod, canvas, raf, timer }
       this.order = [];
       this.generation = 0;
+      this.images = new ImageProvider(this.config.images, this.config.seed);
 
       this.resizeObserver = new ResizeObserver(() => this._resize());
       this.resizeObserver.observe(this.el);
@@ -151,6 +348,12 @@
       this._teardown();
       this._clearOverlays();
 
+      const info = (this.manifest || []).find((h) => h.name === name) || {};
+      if (info.images) {
+        await this.images.prepare(this);
+        if (gen !== this.generation) return;
+      }
+
       const canvas = document.createElement('canvas');
       canvas.tabIndex = 0;
       this.el.appendChild(canvas);
@@ -168,6 +371,7 @@
           printErr: (s) => console.warn(name + ': ' + s),
           xssLog: (s, err) => (err ? console.warn : console.log)(name + ': ' + s),
           xssFatal: (s) => this._message(name + ': ' + s),
+          xssTakeImage: (shot, w, h) => this.images.take(shot, w, h),
         });
       } catch (e) {
         if (gen === this.generation) this._message('Could not load ' + name + ': ' + e);
@@ -179,9 +383,11 @@
       const cur = { name, mod, canvas, raf: 0, timer: 0, due: 0, dead: false };
       this.current = cur;
 
+      const base = mod.stringToNewUTF8(toText(this.images.baseSettings()));
       const settings = mod.stringToNewUTF8(settingsText(this.config, name));
       const seed = (this.config.seed >>> 0);
-      const ok = mod._xss_start(w, h, settings, seed);
+      const ok = mod._xss_start(w, h, base, settings, seed);
+      mod._free(base);
       mod._free(settings);
       if (!ok) { cur.dead = true; return; }
 
@@ -291,6 +497,25 @@
 
     _clearOverlays() {
       this.el.querySelectorAll('.xss-msg, .xss-picker').forEach((n) => n.remove());
+    }
+
+    /* Resolves true or false from a two-button overlay. */
+    _prompt(text, yes, no) {
+      return new Promise((resolve) => {
+        const p = document.createElement('div');
+        p.className = 'xss-prompt';
+        const t = document.createElement('p');
+        t.textContent = text;
+        const row = document.createElement('div');
+        for (const [label, val] of [[yes, true], [no, false]]) {
+          const b = document.createElement('button');
+          b.textContent = label;
+          b.onclick = () => { p.remove(); resolve(val); };
+          row.appendChild(b);
+        }
+        p.append(t, row);
+        this.el.appendChild(p);
+      });
     }
 
     _message(text) {
