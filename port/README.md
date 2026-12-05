@@ -20,6 +20,13 @@ The C side reuses the path upstream already takes on Android:
 | Browser services | `src/library_xss.js` | Context creation, fonts and text through canvas 2D, logging |
 | GLES 1 on WebGL 2 | `src/gles1-webgl2.c` | Fixed-function pipeline (matrices, lighting, materials, texture environments, fog, alpha test, clip planes) as generated shaders |
 
+Hacks with their own GLSL shaders (`hacks/glx/glsl-utils.c`: klein,
+hypertorus, hopffibration, ...) are built with `HAVE_GLSL`, as on Android,
+and run their shaders directly on WebGL 2; `glUseProgram(0)` hands drawing
+back to the fixed-function emulation.  WebGL has no logic ops, so
+`GL_COLOR_LOGIC_OP` (X11 GC functions such as `GXxor`) is done in the
+fragment shader, on a copy of the framebuffer taken before each such draw.
+
 Xlib drawing goes straight to the GPU, as on Android. The shared code is
 built with `-DHAVE_ANDROID` so upstream takes its mobile code paths; the
 `include/android/log.h` shim and `src/web-prelude.h` fill the small gaps.
@@ -184,8 +191,6 @@ or `hacks/glx/Makefile.in` for what the native build links). Add it to
 
 ## Known gaps
 
-- X11 GC functions other than `GXcopy` (`GXxor`, `GXinvert`, ...) are
-  ignored: WebGL has no logic ops. About a dozen hacks use them.
 - URL text sources (`-text-url`) and asset folders are stubbed out.
 - Lines are always 1 pixel wide (`glLineWidth` is capped by browsers).
 - `GL_COMBINE` texture environments fall back to `GL_MODULATE`.

@@ -47,6 +47,10 @@ endif
 # We present ourselves to upstream as a mobile (Android-like) jwxyz target:
 # the shared code then takes the same paths it does on Android, and
 # port/src/jwxyz-web.c stands in for jwxyz/jwxyz-android.c.
+# HAVE_GLSL and HAVE_GLES3, as on Android: the context is WebGL 2 (GLES 3),
+# so the hacks with their own GLSL shaders (klein, hypertorus, romanboy,
+# hopffibration, ... via glsl-utils.c) use them, next to our GLES 1
+# emulation; texfont.c uses shaders only in hacks that set prefersGLSL.
 DEFS := \
   -DSTANDALONE=1 \
   -DJWXYZ_GL=1 \
@@ -55,6 +59,8 @@ DEFS := \
   -DHAVE_ANDROID=1 \
   -DHAVE_WEB=1 \
   -DHAVE_GL=1 \
+  -DHAVE_GLES3=1 \
+  -DHAVE_GLSL=1 \
   -DHAVE_GLBINDTEXTURE=1 \
   -DHAVE_INTTYPES_H=1 \
   -DHAVE_JWXYZ=1 \
@@ -142,16 +148,10 @@ objname = $(OBJ)/$(1)/$(subst /,_,$(subst $(UP)/,,$(2:.c=.o)))
 LIB_OBJS := $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(call objname,lib,$(s)))
 
 define compile_rule
-$(call objname,lib,$(1)): $(1) $(wildcard src/*.h) | $(OBJ)/lib
+$(call objname,lib,$(1)): $(1) $(wildcard src/*.h) Makefile | $(OBJ)/lib
 	$$(CC) $$(CFLAGS) -DUSE_GL -c $$< -o $$@
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
-
-# Android builds jwzgles.c (like everything) with -DHAVE_GLSL, meaning the
-# GL underneath is GLES 2+: that drops its "width must be a power of 2"
-# asserts on glTexImage, which klondike and others trip.  WebGL 2 takes
-# any size.  Only jwzgles.c gets it, so hacks keep their GLES 1 paths.
-$(call objname,lib,$(UP)/jwxyz/jwzgles.c): CFLAGS += -DHAVE_GLSL=1 -DHAVE_GLES3=1
 
 $(OBJ)/lib $(OBJ)/hacks $(OUT):
 	mkdir -p $@
@@ -166,7 +166,7 @@ WRAPPED_GL := glEnable glDisable glIsEnabled glDrawArrays glDrawElements \
   glTexImage2D glTexSubImage2D glCopyTexImage2D glCopyTexSubImage2D \
   glTexParameteri glTexParameterf glTexParameteriv glTexParameterfv \
   glBindTexture glActiveTexture glDeleteTextures glHint glBindBuffer \
-  glUseProgram glLineWidth glPixelStorei
+  glUseProgram glBindVertexArray glBlitFramebuffer glLineWidth glPixelStorei
 
 comma := ,
 empty :=
