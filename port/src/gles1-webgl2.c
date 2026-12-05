@@ -1,0 +1,1831 @@
+/* wasmscreensaver: OpenGL ES 1.1 fixed-function pipeline on WebGL 2.
+ *
+ * Upstream draws everything through GLES 1: jwxyz-gl.c renders Xlib calls
+ * with it, and jwzgles.c turns the GL hacks' OpenGL 1.x into it.  WebGL 2
+ * is GLES 3, which has no fixed-function pipeline, so this file provides
+ * one: matrix stacks, client-side vertex arrays, per-vertex lighting,
+ * materials, texture environments, fog, alpha test, flat shading, user
+ * clip planes and point size, implemented with generated shaders.
+ *
+ * GLES 1-only entry points (glMatrixMode, glLightfv, glVertexPointer, ...)
+ * are defined here directly.  Entry points that exist in both GLES 1 and
+ * WebGL but behave differently (glEnable, glDrawArrays, glTexImage2D, ...)
+ * are intercepted with the linker's --wrap: calls land in __wrap_glFoo,
+ * which handles the fixed-function part and forwards the rest to
+ * __real_glFoo, Emscripten's WebGL binding.  See WRAPPED_GL in Makefile.
+ *
+ * Lighting follows the OpenGL ES 1.1 specification, section 2.12, per
+ * vertex as the fixed-function pipeline does.
+ *
+ * Copyright © 2026 the wasmscreensaver authors.  Same license as
+ * xscreensaver:
+ *
+ * Permission to use, copy, modify, distribute, and sell this software and its
+ * documentation for any purpose is hereby granted without fee, provided that
+ * the above copyright notice appear in all copies and that both that
+ * copyright notice and this permission notice appear in supporting
+ * documentation.  No representations are made about the suitability of this
+ * software for any purpose.  It is provided "as is" without express or
+ * implied warranty.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+#include <stdarg.h>
+#include <GLES3/gl3.h>
+
+/* GLES 1 enums that are not in the GLES 3 header. */
+#define GL_MODELVIEW               0x1700
+#define GL_PROJECTION              0x1701
+#define GL_TEXTURE                 0x1702
+#define GL_MATRIX_MODE             0x0BA0
+#define GL_MODELVIEW_MATRIX        0x0BA6
+#define GL_PROJECTION_MATRIX       0x0BA7
+#define GL_TEXTURE_MATRIX          0x0BA8
+#define GL_MAX_MODELVIEW_STACK_DEPTH  0x0D36
+#define GL_MAX_PROJECTION_STACK_DEPTH 0x0D38
+#define GL_MAX_TEXTURE_STACK_DEPTH 0x0D39
+#define GL_MAX_LIGHTS              0x0D31
+#define GL_MAX_CLIP_PLANES         0x0D32
+#define GL_MAX_TEXTURE_UNITS       0x84E2
+#define GL_CLIENT_ACTIVE_TEXTURE   0x84E1
+#define GL_STACK_OVERFLOW          0x0503
+#define GL_STACK_UNDERFLOW         0x0504
+
+#define GL_VERTEX_ARRAY            0x8074
+#define GL_NORMAL_ARRAY            0x8075
+#define GL_COLOR_ARRAY             0x8076
+#define GL_TEXTURE_COORD_ARRAY     0x8078
+#define GL_POINT_SIZE_ARRAY_OES    0x8B9C
+
+#define GL_LIGHTING                0x0B50
+#define GL_LIGHT0                  0x4000
+#define GL_COLOR_MATERIAL          0x0B57
+#define GL_NORMALIZE               0x0BA1
+#define GL_RESCALE_NORMAL          0x803A
+#define GL_FOG                     0x0B60
+#define GL_ALPHA_TEST              0x0BC0
+#define GL_CLIP_PLANE0             0x3000
+#define GL_POINT_SMOOTH            0x0B10
+#define GL_LINE_SMOOTH             0x0B20
+#define GL_POLYGON_SMOOTH          0x0B41
+#define GL_MULTISAMPLE             0x809D
+#define GL_SAMPLE_ALPHA_TO_ONE     0x809F
+#define GL_COLOR_LOGIC_OP          0x0BF2
+#define GL_POINT_SPRITE_OES        0x8861
+#define GL_TEXTURE_GEN_S           0x0C60
+#define GL_TEXTURE_GEN_T           0x0C61
+#define GL_TEXTURE_GEN_R           0x0C62
+#define GL_TEXTURE_GEN_Q           0x0C63
+#define GL_LINE_STIPPLE            0x0B24
+#define GL_POLYGON_STIPPLE         0x0B42
+#define GL_AUTO_NORMAL             0x0D80
+#define GL_TEXTURE_1D              0x0DE0
+
+#define GL_AMBIENT                 0x1200
+#define GL_DIFFUSE                 0x1201
+#define GL_SPECULAR                0x1202
+#define GL_POSITION                0x1203
+#define GL_SPOT_DIRECTION          0x1204
+#define GL_SPOT_EXPONENT           0x1205
+#define GL_SPOT_CUTOFF             0x1206
+#define GL_CONSTANT_ATTENUATION    0x1207
+#define GL_LINEAR_ATTENUATION      0x1208
+#define GL_QUADRATIC_ATTENUATION   0x1209
+#define GL_EMISSION                0x1600
+#define GL_SHININESS               0x1601
+#define GL_AMBIENT_AND_DIFFUSE     0x1602
+#define GL_LIGHT_MODEL_LOCAL_VIEWER 0x0B51
+#define GL_LIGHT_MODEL_TWO_SIDE    0x0B52
+#define GL_LIGHT_MODEL_AMBIENT     0x0B53
+#define GL_LIGHT_MODEL_COLOR_CONTROL 0x81F8
+
+#define GL_FLAT                    0x1D00
+#define GL_SMOOTH                  0x1D01
+#define GL_SHADE_MODEL             0x0B54
+
+#define GL_FOG_DENSITY             0x0B62
+#define GL_FOG_START               0x0B63
+#define GL_FOG_END                 0x0B64
+#define GL_FOG_MODE                0x0B65
+#define GL_FOG_COLOR               0x0B66
+#define GL_EXP                     0x0800
+#define GL_EXP2                    0x0801
+
+#define GL_TEXTURE_ENV             0x2300
+#define GL_TEXTURE_ENV_MODE        0x2200
+#define GL_TEXTURE_ENV_COLOR       0x2201
+#define GL_MODULATE                0x2100
+#define GL_DECAL                   0x2101
+#define GL_ADD                     0x0104
+#define GL_COMBINE                 0x8570
+#define GL_GENERATE_MIPMAP         0x8191
+#define GL_POINT_SIZE              0x0B11
+#define GL_CURRENT_COLOR           0x0B00
+#define GL_CURRENT_NORMAL          0x0B02
+#define GL_PERSPECTIVE_CORRECTION_HINT 0x0C50
+#define GL_POINT_SMOOTH_HINT       0x0C51
+#define GL_LINE_SMOOTH_HINT        0x0C52
+#define GL_POLYGON_SMOOTH_HINT     0x0C53
+#define GL_FOG_HINT                0x0C54
+
+#define GL_INTENSITY               0x8049
+#define GL_BGRA_EXT                0x80E1
+
+#define MAX_LIGHTS   8
+#define MAX_CLIP     6
+#define MAX_UNITS    2
+#define MV_DEPTH     32
+#define PROJ_DEPTH   8
+#define TEX_DEPTH    8
+
+/* Generic attribute locations used by the fixed-function shaders. */
+enum { A_POS, A_COLOR, A_NORMAL, A_TEX0, A_TEX1, A_COUNT };
+
+/* WebGL entry points we intercept; see the file comment. */
+#define REAL(name) __real_##name
+#define WRAP(name) __wrap_##name
+void REAL(glEnable) (GLenum);
+void REAL(glDisable) (GLenum);
+GLboolean REAL(glIsEnabled) (GLenum);
+void REAL(glDrawArrays) (GLenum, GLint, GLsizei);
+void REAL(glDrawElements) (GLenum, GLsizei, GLenum, const void *);
+void REAL(glGetIntegerv) (GLenum, GLint *);
+void REAL(glGetFloatv) (GLenum, GLfloat *);
+void REAL(glGetBooleanv) (GLenum, GLboolean *);
+void REAL(glTexImage2D) (GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
+                         GLenum, GLenum, const void *);
+void REAL(glTexSubImage2D) (GLenum, GLint, GLint, GLint, GLsizei, GLsizei,
+                            GLenum, GLenum, const void *);
+void REAL(glCopyTexImage2D) (GLenum, GLint, GLenum, GLint, GLint,
+                             GLsizei, GLsizei, GLint);
+void REAL(glCopyTexSubImage2D) (GLenum, GLint, GLint, GLint, GLint, GLint,
+                                GLsizei, GLsizei);
+void REAL(glTexParameteri) (GLenum, GLenum, GLint);
+void REAL(glTexParameterf) (GLenum, GLenum, GLfloat);
+void REAL(glTexParameteriv) (GLenum, GLenum, const GLint *);
+void REAL(glTexParameterfv) (GLenum, GLenum, const GLfloat *);
+void REAL(glBindTexture) (GLenum, GLuint);
+void REAL(glActiveTexture) (GLenum);
+void REAL(glDeleteTextures) (GLsizei, const GLuint *);
+void REAL(glHint) (GLenum, GLenum);
+void REAL(glBindBuffer) (GLenum, GLuint);
+void REAL(glUseProgram) (GLuint);
+const GLubyte *REAL(glGetString) (GLenum);
+void REAL(glLineWidth) (GLfloat);
+void REAL(glPixelStorei) (GLenum, GLint);
+
+
+/* jwxyz-gl.c flips between texture units around every Xlib call.  The
+   active unit only matters to calls that act on "the bound texture", so
+   apply it lazily, right before one of those. */
+static GLenum active_wanted = GL_TEXTURE0, active_real = GL_TEXTURE0;
+
+static void
+sync_active (void)
+{
+  if (active_wanted != active_real) {
+    REAL(glActiveTexture) (active_wanted);
+    active_real = active_wanted;
+  }
+}
+
+/***************************************************************************
+  State
+ */
+
+typedef struct { GLfloat m[16]; } mat4;
+
+typedef struct {
+  GLboolean enabled;
+  GLint size;
+  GLenum type;
+  GLsizei stride;
+  const void *ptr;     /* client pointer, or offset into buffer */
+  GLuint buffer;       /* ARRAY_BUFFER bound at glXPointer time, or 0 */
+} client_array;
+
+typedef struct {
+  GLfloat ambient[4], diffuse[4], specular[4], position[4];
+  GLfloat spot_dir[3], spot_exp, spot_cutoff;
+  GLfloat atten[3];
+} light;
+
+typedef struct {
+  GLfloat ambient[4], diffuse[4], specular[4], emission[4], shininess;
+} material;
+
+typedef struct {
+  GLboolean tex2d;            /* glEnable(GL_TEXTURE_2D) on this unit */
+  GLenum env_mode;
+  GLfloat env_color[4];
+  GLuint bound;               /* texture bound to TEXTURE_2D */
+  mat4 stack[TEX_DEPTH];
+  int depth;
+} tex_unit;
+
+/* Per-texture info we need for texture environments and mipmaps. */
+typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap; } tex_info;
+
+typedef struct program program;
+
+static struct {
+  int initted;
+  GLenum matrix_mode;
+  mat4 mv[MV_DEPTH], proj[PROJ_DEPTH];
+  int mv_depth, proj_depth;
+
+  GLfloat color[4], normal[3], texcoord[MAX_UNITS][4];
+  client_array vertex, color_a, normal_a, texc[MAX_UNITS];
+  int client_active;          /* glClientActiveTexture unit */
+  int active;                 /* glActiveTexture unit */
+
+  GLboolean lighting, light_on[MAX_LIGHTS], color_material, normalize;
+  GLboolean two_side;
+  GLfloat model_ambient[4];
+  light lights[MAX_LIGHTS];
+  material mat[2];            /* front, back */
+
+  GLenum shade_model;
+  GLboolean fog;
+  GLenum fog_mode;
+  GLfloat fog_density, fog_start, fog_end, fog_color[4];
+  GLboolean alpha_test;
+  GLenum alpha_func;
+  GLfloat alpha_ref;
+  GLboolean clip_on[MAX_CLIP];
+  GLfloat clip_eq[MAX_CLIP][4];  /* eye space */
+  GLfloat point_size;
+
+  tex_unit units[MAX_UNITS];
+  tex_info *textures;
+  int ntextures, textures_size;
+
+  GLuint array_buffer, element_buffer;  /* bindings in the default VAO */
+  GLuint user_program;        /* program bound by the app via glUseProgram */
+  GLuint current_program;     /* what WebGL actually has bound */
+
+  GLuint vao, stream_vbo, stream_ibo;
+  GLsizeiptr vbo_size, vbo_used, ibo_size, ibo_used;
+
+  unsigned gen;               /* bumps on any uniform-affecting change */
+  program *programs;
+  int nprograms, programs_size;
+  char *extensions;
+} S;
+
+static void
+ff_init (void)
+{
+  if (S.initted) return;
+  S.initted = 1;
+  S.matrix_mode = GL_MODELVIEW;
+  for (int i = 0; i < 16; i++) {
+    float v = (i % 5 == 0) ? 1 : 0;
+    S.mv[0].m[i] = S.proj[0].m[i] = v;
+    for (int u = 0; u < MAX_UNITS; u++) S.units[u].stack[0].m[i] = v;
+  }
+  S.color[0] = S.color[1] = S.color[2] = S.color[3] = 1;
+  S.normal[2] = 1;
+  for (int u = 0; u < MAX_UNITS; u++) {
+    S.texcoord[u][3] = 1;
+    S.units[u].env_mode = GL_MODULATE;
+  }
+  S.vertex.size = 4; S.vertex.type = GL_FLOAT;
+  S.color_a.size = 4; S.color_a.type = GL_FLOAT;
+  S.normal_a.size = 3; S.normal_a.type = GL_FLOAT;
+  for (int u = 0; u < MAX_UNITS; u++) {
+    S.texc[u].size = 4; S.texc[u].type = GL_FLOAT;
+  }
+  S.model_ambient[0] = S.model_ambient[1] = S.model_ambient[2] = 0.2f;
+  S.model_ambient[3] = 1;
+  for (int i = 0; i < MAX_LIGHTS; i++) {
+    light *l = &S.lights[i];
+    l->ambient[3] = 1;
+    if (i == 0) {
+      l->diffuse[0] = l->diffuse[1] = l->diffuse[2] = l->diffuse[3] = 1;
+      l->specular[0] = l->specular[1] = l->specular[2] = l->specular[3] = 1;
+    } else {
+      l->diffuse[3] = l->specular[3] = 1;
+    }
+    l->position[2] = 1;
+    l->spot_dir[2] = -1;
+    l->spot_cutoff = 180;
+    l->atten[0] = 1;
+  }
+  for (int f = 0; f < 2; f++) {
+    material *m = &S.mat[f];
+    m->ambient[0] = m->ambient[1] = m->ambient[2] = 0.2f; m->ambient[3] = 1;
+    m->diffuse[0] = m->diffuse[1] = m->diffuse[2] = 0.8f; m->diffuse[3] = 1;
+    m->specular[3] = 1;
+    m->emission[3] = 1;
+  }
+  S.shade_model = GL_SMOOTH;
+  S.fog_mode = GL_EXP;
+  S.fog_density = 1;
+  S.fog_end = 1;
+  S.alpha_func = GL_ALWAYS;
+  S.point_size = 1;
+}
+
+static void
+ff_warn_once (const char *what)
+{
+  /* A small fixed table is plenty: these are rare. */
+  static const char *seen[64];
+  static int nseen;
+  for (int i = 0; i < nseen; i++) if (seen[i] == what) return;
+  if (nseen < 64) seen[nseen++] = what;
+  fprintf (stderr, "gles1: unsupported: %s\n", what);
+}
+
+
+/***************************************************************************
+  Matrices
+ */
+
+static mat4 *
+cur_matrix (void)
+{
+  ff_init();
+  switch (S.matrix_mode) {
+  case GL_PROJECTION: return &S.proj[S.proj_depth];
+  case GL_TEXTURE: {
+    tex_unit *u = &S.units[S.active];
+    return &u->stack[u->depth];
+  }
+  default: return &S.mv[S.mv_depth];
+  }
+}
+
+static void
+mat_mul (GLfloat *r, const GLfloat *a, const GLfloat *b)   /* r = a * b */
+{
+  GLfloat t[16];
+  for (int c = 0; c < 4; c++)
+    for (int rr = 0; rr < 4; rr++)
+      t[c*4+rr] = a[0*4+rr]*b[c*4+0] + a[1*4+rr]*b[c*4+1] +
+                  a[2*4+rr]*b[c*4+2] + a[3*4+rr]*b[c*4+3];
+  memcpy (r, t, sizeof(t));
+}
+
+static void
+mult_cur (const GLfloat *m)
+{
+  mat4 *c = cur_matrix();
+  mat_mul (c->m, c->m, m);
+  S.gen++;
+}
+
+void glMatrixMode (GLenum mode) { ff_init(); S.matrix_mode = mode; }
+
+void
+glLoadIdentity (void)
+{
+  mat4 *c = cur_matrix();
+  for (int i = 0; i < 16; i++) c->m[i] = (i % 5 == 0) ? 1 : 0;
+  S.gen++;
+}
+
+void
+glLoadMatrixf (const GLfloat *m)
+{
+  memcpy (cur_matrix()->m, m, sizeof(GLfloat) * 16);
+  S.gen++;
+}
+
+void glMultMatrixf (const GLfloat *m) { mult_cur (m); }
+
+void
+glPushMatrix (void)
+{
+  ff_init();
+  int *d, max; mat4 *st;
+  switch (S.matrix_mode) {
+  case GL_PROJECTION: d = &S.proj_depth; st = S.proj; max = PROJ_DEPTH; break;
+  case GL_TEXTURE: d = &S.units[S.active].depth;
+                   st = S.units[S.active].stack; max = TEX_DEPTH; break;
+  default: d = &S.mv_depth; st = S.mv; max = MV_DEPTH; break;
+  }
+  if (*d + 1 >= max) { ff_warn_once ("matrix stack overflow"); return; }
+  st[*d + 1] = st[*d];
+  (*d)++;
+}
+
+void
+glPopMatrix (void)
+{
+  ff_init();
+  int *d;
+  switch (S.matrix_mode) {
+  case GL_PROJECTION: d = &S.proj_depth; break;
+  case GL_TEXTURE: d = &S.units[S.active].depth; break;
+  default: d = &S.mv_depth; break;
+  }
+  if (*d == 0) { ff_warn_once ("matrix stack underflow"); return; }
+  (*d)--;
+  S.gen++;
+}
+
+void
+glTranslatef (GLfloat x, GLfloat y, GLfloat z)
+{
+  GLfloat m[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1 };
+  mult_cur (m);
+}
+
+void
+glScalef (GLfloat x, GLfloat y, GLfloat z)
+{
+  GLfloat m[16] = { x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1 };
+  mult_cur (m);
+}
+
+void
+glRotatef (GLfloat angle, GLfloat x, GLfloat y, GLfloat z)
+{
+  double len = sqrt ((double) x*x + (double) y*y + (double) z*z);
+  if (len == 0) return;
+  x /= len; y /= len; z /= len;
+  double a = angle * M_PI / 180.0;
+  float c = cos (a), s = sin (a), t = 1 - c;
+  GLfloat m[16] = {
+    t*x*x + c,   t*x*y + s*z, t*x*z - s*y, 0,
+    t*x*y - s*z, t*y*y + c,   t*y*z + s*x, 0,
+    t*x*z + s*y, t*y*z - s*x, t*z*z + c,   0,
+    0, 0, 0, 1 };
+  mult_cur (m);
+}
+
+void
+glOrthof (GLfloat l, GLfloat r, GLfloat b, GLfloat t, GLfloat n, GLfloat f)
+{
+  GLfloat m[16] = {
+    2/(r-l), 0, 0, 0,
+    0, 2/(t-b), 0, 0,
+    0, 0, -2/(f-n), 0,
+    -(r+l)/(r-l), -(t+b)/(t-b), -(f+n)/(f-n), 1 };
+  mult_cur (m);
+}
+
+void
+glFrustumf (GLfloat l, GLfloat r, GLfloat b, GLfloat t, GLfloat n, GLfloat f)
+{
+  GLfloat m[16] = {
+    2*n/(r-l), 0, 0, 0,
+    0, 2*n/(t-b), 0, 0,
+    (r+l)/(r-l), (t+b)/(t-b), -(f+n)/(f-n), -1,
+    0, 0, -2*f*n/(f-n), 0 };
+  mult_cur (m);
+}
+
+
+/***************************************************************************
+  Current values and client arrays
+ */
+
+void glColor4f (GLfloat r, GLfloat g, GLfloat b, GLfloat a)
+{ ff_init(); S.color[0] = r; S.color[1] = g; S.color[2] = b; S.color[3] = a; }
+
+void glColor4ub (GLubyte r, GLubyte g, GLubyte b, GLubyte a)
+{ glColor4f (r/255.0f, g/255.0f, b/255.0f, a/255.0f); }
+
+void glNormal3f (GLfloat x, GLfloat y, GLfloat z)
+{ ff_init(); S.normal[0] = x; S.normal[1] = y; S.normal[2] = z; }
+
+void
+glMultiTexCoord4f (GLenum target, GLfloat s, GLfloat t, GLfloat r, GLfloat q)
+{
+  ff_init();
+  int u = target - GL_TEXTURE0;
+  if (u < 0 || u >= MAX_UNITS) return;
+  S.texcoord[u][0] = s; S.texcoord[u][1] = t;
+  S.texcoord[u][2] = r; S.texcoord[u][3] = q;
+}
+
+static void
+set_pointer (client_array *a, GLint size, GLenum type, GLsizei stride,
+             const void *ptr)
+{
+  ff_init();
+  a->size = size; a->type = type; a->stride = stride; a->ptr = ptr;
+  a->buffer = S.array_buffer;
+}
+
+void glVertexPointer (GLint size, GLenum type, GLsizei stride, const void *p)
+{ set_pointer (&S.vertex, size, type, stride, p); }
+void glColorPointer (GLint size, GLenum type, GLsizei stride, const void *p)
+{ set_pointer (&S.color_a, size, type, stride, p); }
+void glNormalPointer (GLenum type, GLsizei stride, const void *p)
+{ set_pointer (&S.normal_a, 3, type, stride, p); }
+void glTexCoordPointer (GLint size, GLenum type, GLsizei stride, const void *p)
+{ set_pointer (&S.texc[S.client_active], size, type, stride, p); }
+
+void
+glGetPointerv (GLenum pname, void **params)
+{
+  ff_init();
+  switch (pname) {
+  case 0x808E: *params = (void *) S.vertex.ptr; break;   /* VERTEX_ARRAY_POINTER */
+  case 0x808F: *params = (void *) S.normal_a.ptr; break;
+  case 0x8090: *params = (void *) S.color_a.ptr; break;
+  case 0x8092: *params = (void *) S.texc[S.client_active].ptr; break;
+  default: *params = 0; break;
+  }
+}
+
+static client_array *
+array_for (GLenum cap)
+{
+  ff_init();
+  switch (cap) {
+  case GL_VERTEX_ARRAY:        return &S.vertex;
+  case GL_COLOR_ARRAY:         return &S.color_a;
+  case GL_NORMAL_ARRAY:        return &S.normal_a;
+  case GL_TEXTURE_COORD_ARRAY: return &S.texc[S.client_active];
+  default: return NULL;
+  }
+}
+
+void glEnableClientState (GLenum cap)
+{ client_array *a = array_for (cap); if (a) a->enabled = GL_TRUE; }
+void glDisableClientState (GLenum cap)
+{ client_array *a = array_for (cap); if (a) a->enabled = GL_FALSE; }
+
+void
+glClientActiveTexture (GLenum t)
+{
+  ff_init();
+  int u = t - GL_TEXTURE0;
+  if (u >= 0 && u < MAX_UNITS) S.client_active = u;
+}
+
+
+/***************************************************************************
+  Lighting, materials, fog, misc fixed-function state
+ */
+
+static void
+copy4 (GLfloat *d, const GLfloat *s) { memcpy (d, s, 4 * sizeof(GLfloat)); }
+
+/* Transform a point or direction by the current modelview matrix. */
+static void
+xform_mv (GLfloat *out, const GLfloat *in, int w)
+{
+  const GLfloat *m = S.mv[S.mv_depth].m;
+  GLfloat x = in[0], y = in[1], z = in[2], ww = w ? in[3] : 0;
+  for (int r = 0; r < 4; r++)
+    out[r] = m[r]*x + m[4+r]*y + m[8+r]*z + m[12+r]*ww;
+  if (!w) out[3] = 0;
+}
+
+void
+glLightfv (GLenum which, GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  int i = which - GL_LIGHT0;
+  if (i < 0 || i >= MAX_LIGHTS) return;
+  light *l = &S.lights[i];
+  switch (pname) {
+  case GL_AMBIENT:  copy4 (l->ambient, p); break;
+  case GL_DIFFUSE:  copy4 (l->diffuse, p); break;
+  case GL_SPECULAR: copy4 (l->specular, p); break;
+  case GL_POSITION: xform_mv (l->position, p, 1);
+                    l->position[3] = p[3]; break;
+  case GL_SPOT_DIRECTION: {
+    GLfloat in[4] = { p[0], p[1], p[2], 0 }, out[4];
+    xform_mv (out, in, 0);
+    l->spot_dir[0] = out[0]; l->spot_dir[1] = out[1]; l->spot_dir[2] = out[2];
+    break;
+  }
+  case GL_SPOT_EXPONENT:         l->spot_exp = p[0]; break;
+  case GL_SPOT_CUTOFF:           l->spot_cutoff = p[0]; break;
+  case GL_CONSTANT_ATTENUATION:  l->atten[0] = p[0]; break;
+  case GL_LINEAR_ATTENUATION:    l->atten[1] = p[0]; break;
+  case GL_QUADRATIC_ATTENUATION: l->atten[2] = p[0]; break;
+  default: ff_warn_once ("glLight pname"); return;
+  }
+  S.gen++;
+}
+
+void glLightf (GLenum l, GLenum pname, GLfloat v)
+{ GLfloat p[4] = { v, 0, 0, 0 }; glLightfv (l, pname, p); }
+
+void
+glLightModelfv (GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  switch (pname) {
+  case GL_LIGHT_MODEL_AMBIENT:  copy4 (S.model_ambient, p); break;
+  case GL_LIGHT_MODEL_TWO_SIDE: S.two_side = p[0] != 0; break;
+  case GL_LIGHT_MODEL_LOCAL_VIEWER:
+  case GL_LIGHT_MODEL_COLOR_CONTROL:
+    break;  /* Not in GLES 1; infinite viewer, single color. */
+  default: ff_warn_once ("glLightModel pname"); return;
+  }
+  S.gen++;
+}
+
+void glLightModelf (GLenum pname, GLfloat v)
+{ GLfloat p[4] = { v, 0, 0, 0 }; glLightModelfv (pname, p); }
+
+void
+glMaterialfv (GLenum face, GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  for (int f = 0; f < 2; f++) {
+    if (f == 0 && face == GL_BACK) continue;
+    if (f == 1 && face == GL_FRONT) continue;
+    material *m = &S.mat[f];
+    switch (pname) {
+    case GL_AMBIENT:  copy4 (m->ambient, p); break;
+    case GL_DIFFUSE:  copy4 (m->diffuse, p); break;
+    case GL_SPECULAR: copy4 (m->specular, p); break;
+    case GL_EMISSION: copy4 (m->emission, p); break;
+    case GL_SHININESS: m->shininess = p[0]; break;
+    case GL_AMBIENT_AND_DIFFUSE:
+      copy4 (m->ambient, p); copy4 (m->diffuse, p); break;
+    default: ff_warn_once ("glMaterial pname"); return;
+    }
+  }
+  S.gen++;
+}
+
+void glMaterialf (GLenum face, GLenum pname, GLfloat v)
+{ GLfloat p[4] = { v, 0, 0, 0 }; glMaterialfv (face, pname, p); }
+
+void glShadeModel (GLenum m) { ff_init(); S.shade_model = m; }
+
+void
+glFogfv (GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  switch (pname) {
+  case GL_FOG_MODE:    S.fog_mode = (GLenum) p[0]; break;
+  case GL_FOG_DENSITY: S.fog_density = p[0]; break;
+  case GL_FOG_START:   S.fog_start = p[0]; break;
+  case GL_FOG_END:     S.fog_end = p[0]; break;
+  case GL_FOG_COLOR:   copy4 (S.fog_color, p); break;
+  default: ff_warn_once ("glFog pname"); return;
+  }
+  S.gen++;
+}
+
+void glFogf (GLenum pname, GLfloat v)
+{ GLfloat p[4] = { v, 0, 0, 0 }; glFogfv (pname, p); }
+
+void
+glAlphaFunc (GLenum func, GLfloat ref)
+{
+  ff_init();
+  S.alpha_func = func;
+  S.alpha_ref = ref < 0 ? 0 : ref > 1 ? 1 : ref;
+  S.gen++;
+}
+
+void
+glClipPlanef (GLenum plane, const GLfloat *eq)
+{
+  ff_init();
+  int i = plane - GL_CLIP_PLANE0;
+  if (i < 0 || i >= MAX_CLIP) return;
+  /* Plane goes to eye space: eq * inverse(modelview).  Solve by
+     transforming with the inverse transpose; for the rigid transforms
+     hacks use, the inverse of the upper 3x3 is its transpose, so the
+     general solution below is fine. */
+  const GLfloat *m = S.mv[S.mv_depth].m;
+  /* Invert the 4x4 matrix (general). */
+  GLfloat inv[16], det;
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+  if (det == 0) return;
+  for (int k = 0; k < 16; k++) inv[k] /= det;
+  /* eq_eye = eq * inv  (row vector times matrix) */
+  for (int c = 0; c < 4; c++)
+    S.clip_eq[i][c] = eq[0]*inv[c*4+0] + eq[1]*inv[c*4+1] +
+                      eq[2]*inv[c*4+2] + eq[3]*inv[c*4+3];
+  S.gen++;
+}
+
+void glPointSize (GLfloat s) { ff_init(); S.point_size = s; S.gen++; }
+
+void
+glTexEnvfv (GLenum target, GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  tex_unit *u = &S.units[S.active];
+  if (target == GL_POINT_SPRITE_OES) return;
+  if (pname == GL_TEXTURE_ENV_MODE) {
+    u->env_mode = (GLenum) p[0];
+    if (u->env_mode == GL_COMBINE) ff_warn_once ("GL_COMBINE tex env");
+  } else if (pname == GL_TEXTURE_ENV_COLOR) {
+    copy4 (u->env_color, p);
+  } else {
+    ff_warn_once ("glTexEnv pname");
+  }
+  S.gen++;
+}
+
+void glTexEnvf (GLenum t, GLenum pname, GLfloat v)
+{ GLfloat p[4] = { v, 0, 0, 0 }; glTexEnvfv (t, pname, p); }
+void glTexEnvi (GLenum t, GLenum pname, GLint v)
+{ glTexEnvf (t, pname, (GLfloat) v); }
+void glTexEnviv (GLenum t, GLenum pname, const GLint *v)
+{
+  GLfloat p[4] = { v[0], 0, 0, 0 };
+  if (pname == GL_TEXTURE_ENV_COLOR)
+    for (int i = 0; i < 4; i++) p[i] = v[i] / 2147483647.0f;
+  glTexEnvfv (t, pname, p);
+}
+
+/* No logic ops in WebGL.  GXxor/GXinvert drawing is not emulated. */
+void glLogicOp (GLenum op) { (void) op; }
+
+void glColor4x (GLfixed r, GLfixed g, GLfixed b, GLfixed a)
+{ glColor4f (r/65536.0f, g/65536.0f, b/65536.0f, a/65536.0f); }
+
+
+/***************************************************************************
+  Enable/disable and queries
+ */
+
+static GLboolean *
+ff_cap (GLenum cap)
+{
+  ff_init();
+  if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + MAX_LIGHTS)
+    return &S.light_on[cap - GL_LIGHT0];
+  if (cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + MAX_CLIP)
+    return &S.clip_on[cap - GL_CLIP_PLANE0];
+  switch (cap) {
+  case GL_LIGHTING:       return &S.lighting;
+  case GL_COLOR_MATERIAL: return &S.color_material;
+  case GL_NORMALIZE:
+  case GL_RESCALE_NORMAL: return &S.normalize;
+  case GL_FOG:            return &S.fog;
+  case GL_ALPHA_TEST:     return &S.alpha_test;
+  case GL_TEXTURE_2D:     return &S.units[S.active].tex2d;
+  default: return NULL;
+  }
+}
+
+/* Capabilities WebGL rejects and we ignore. */
+static int
+ignored_cap (GLenum cap)
+{
+  switch (cap) {
+  case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_POLYGON_SMOOTH:
+  case GL_MULTISAMPLE: case GL_SAMPLE_ALPHA_TO_ONE: case GL_COLOR_LOGIC_OP:
+  case GL_POINT_SPRITE_OES: case GL_LINE_STIPPLE: case GL_POLYGON_STIPPLE:
+  case GL_AUTO_NORMAL: case GL_TEXTURE_1D:
+  case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T:
+  case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+/* jwxyz-gl.c re-sets GC state (blend, texture unit, ...) for every Xlib
+   call, even when nothing changed.  Each of those is a call out to
+   JavaScript and WebGL, so remember the real WebGL enables and skip the
+   redundant ones.  0 = unknown, 1 = off, 2 = on. */
+static struct { GLenum cap; char state; } real_caps[16];
+
+static char *
+real_cap_state (GLenum cap)
+{
+  for (int i = 0; i < 16; i++) {
+    if (real_caps[i].cap == cap) return &real_caps[i].state;
+    if (!real_caps[i].cap) { real_caps[i].cap = cap; return &real_caps[i].state; }
+  }
+  return NULL;
+}
+
+void
+WRAP(glEnable) (GLenum cap)
+{
+  GLboolean *b = ff_cap (cap);
+  if (b) { if (!*b) { *b = GL_TRUE; S.gen++; } return; }
+  if (ignored_cap (cap)) return;
+  char *st = real_cap_state (cap);
+  if (st && *st == 2) return;
+  if (st) *st = 2;
+  REAL(glEnable) (cap);
+}
+
+void
+WRAP(glDisable) (GLenum cap)
+{
+  GLboolean *b = ff_cap (cap);
+  if (b) { if (*b) { *b = GL_FALSE; S.gen++; } return; }
+  if (ignored_cap (cap)) return;
+  char *st = real_cap_state (cap);
+  if (st && *st == 1) return;
+  if (st) *st = 1;
+  REAL(glDisable) (cap);
+}
+
+GLboolean
+WRAP(glIsEnabled) (GLenum cap)
+{
+  GLboolean *b = ff_cap (cap);
+  if (b) return *b;
+  client_array *a = array_for (cap);
+  if (a) return a->enabled;
+  if (ignored_cap (cap)) return GL_FALSE;
+  return REAL(glIsEnabled) (cap);
+}
+
+static int
+ff_getf (GLenum pname, GLfloat *v)
+{
+  ff_init();
+  switch (pname) {
+  case GL_MODELVIEW_MATRIX:  memcpy (v, S.mv[S.mv_depth].m, 64); return 1;
+  case GL_PROJECTION_MATRIX: memcpy (v, S.proj[S.proj_depth].m, 64); return 1;
+  case GL_TEXTURE_MATRIX: {
+    tex_unit *u = &S.units[S.active];
+    memcpy (v, u->stack[u->depth].m, 64); return 1;
+  }
+  case GL_CURRENT_COLOR:  copy4 (v, S.color); return 1;
+  case GL_CURRENT_NORMAL: memcpy (v, S.normal, 12); return 1;
+  case GL_POINT_SIZE:     v[0] = S.point_size; return 1;
+  case GL_FOG_COLOR:      copy4 (v, S.fog_color); return 1;
+  case GL_FOG_DENSITY:    v[0] = S.fog_density; return 1;
+  case GL_FOG_START:      v[0] = S.fog_start; return 1;
+  case GL_FOG_END:        v[0] = S.fog_end; return 1;
+  case GL_FOG_MODE:       v[0] = S.fog_mode; return 1;
+  case GL_LIGHT_MODEL_AMBIENT: copy4 (v, S.model_ambient); return 1;
+  case GL_MATRIX_MODE:    v[0] = S.matrix_mode; return 1;
+  case GL_SHADE_MODEL:    v[0] = S.shade_model; return 1;
+  case GL_MAX_LIGHTS:     v[0] = MAX_LIGHTS; return 1;
+  case GL_MAX_CLIP_PLANES: v[0] = MAX_CLIP; return 1;
+  case GL_MAX_TEXTURE_UNITS: v[0] = MAX_UNITS; return 1;
+  case GL_MAX_MODELVIEW_STACK_DEPTH:  v[0] = MV_DEPTH; return 1;
+  case GL_MAX_PROJECTION_STACK_DEPTH: v[0] = PROJ_DEPTH; return 1;
+  case GL_MAX_TEXTURE_STACK_DEPTH:    v[0] = TEX_DEPTH; return 1;
+  case GL_CLIENT_ACTIVE_TEXTURE: v[0] = GL_TEXTURE0 + S.client_active; return 1;
+
+  /* Client array state, which jwzgles saves and restores around its
+     display list replays. */
+  case 0x807A: v[0] = S.vertex.size; return 1;        /* VERTEX_ARRAY_SIZE */
+  case 0x807B: v[0] = S.vertex.type; return 1;
+  case 0x807C: v[0] = S.vertex.stride; return 1;
+  case 0x807E: v[0] = S.normal_a.type; return 1;      /* NORMAL_ARRAY_TYPE */
+  case 0x807F: v[0] = S.normal_a.stride; return 1;
+  case 0x8081: v[0] = S.color_a.size; return 1;       /* COLOR_ARRAY_SIZE */
+  case 0x8082: v[0] = S.color_a.type; return 1;
+  case 0x8083: v[0] = S.color_a.stride; return 1;
+  case 0x8088: v[0] = S.texc[S.client_active].size; return 1;
+  case 0x8089: v[0] = S.texc[S.client_active].type; return 1;
+  case 0x808A: v[0] = S.texc[S.client_active].stride; return 1;
+  case 0x8896: v[0] = S.vertex.buffer; return 1;      /* *_BUFFER_BINDING */
+  case 0x8897: v[0] = S.normal_a.buffer; return 1;
+  case 0x8898: v[0] = S.color_a.buffer; return 1;
+  case 0x889A: v[0] = S.texc[S.client_active].buffer; return 1;
+  case GL_ARRAY_BUFFER_BINDING: v[0] = S.array_buffer; return 1;
+  case GL_ELEMENT_ARRAY_BUFFER_BINDING: v[0] = S.element_buffer; return 1;
+  default: return 0;
+  }
+}
+
+/* Desktop/GLES 1 names WebGL spells differently. */
+static GLenum
+webgl_pname (GLenum pname)
+{
+  switch (pname) {
+  case 0x0BE0: return 0x80C8;   /* GL_BLEND_DST -> GL_BLEND_DST_RGB */
+  case 0x0BE1: return 0x80C9;   /* GL_BLEND_SRC -> GL_BLEND_SRC_RGB */
+  default: return pname;
+  }
+}
+
+void
+WRAP(glGetFloatv) (GLenum pname, GLfloat *v)
+{
+  if (!ff_getf (pname, v)) REAL(glGetFloatv) (webgl_pname (pname), v);
+}
+
+void
+WRAP(glGetIntegerv) (GLenum pname, GLint *v)
+{
+  GLfloat f[16];
+  if (pname == GL_ACTIVE_TEXTURE) { v[0] = active_wanted; return; }
+  if (pname == GL_TEXTURE_BINDING_2D) sync_active();
+  if (ff_getf (pname, f)) {
+    int n = (pname == GL_MODELVIEW_MATRIX || pname == GL_PROJECTION_MATRIX ||
+             pname == GL_TEXTURE_MATRIX) ? 16 :
+            (pname == GL_CURRENT_COLOR || pname == GL_FOG_COLOR ||
+             pname == GL_LIGHT_MODEL_AMBIENT) ? 4 :
+            pname == GL_CURRENT_NORMAL ? 3 : 1;
+    for (int i = 0; i < n; i++) v[i] = (GLint) f[i];
+    return;
+  }
+  REAL(glGetIntegerv) (webgl_pname (pname), v);
+}
+
+void
+WRAP(glGetBooleanv) (GLenum pname, GLboolean *v)
+{
+  GLfloat f[16];
+  if (ff_getf (pname, f)) { v[0] = f[0] != 0; return; }
+  REAL(glGetBooleanv) (webgl_pname (pname), v);
+}
+
+const GLubyte *
+WRAP(glGetString) (GLenum name)
+{
+  if (name == GL_EXTENSIONS) {
+    ff_init();
+    if (!S.extensions) {
+      /* What jwxyz-gl.c and jwzgles.c look for, in GLES 1 terms. */
+      const char *base = (const char *) REAL(glGetString) (GL_EXTENSIONS);
+      const char *ours = "GL_OES_texture_npot GL_OES_framebuffer_object "
+                         "GL_OES_matrix_get GL_OES_point_size_array ";
+      size_t L = strlen (ours) + (base ? strlen (base) : 0) + 1;
+      S.extensions = malloc (L);
+      strcpy (S.extensions, ours);
+      if (base) strcat (S.extensions, base);
+    }
+    return (const GLubyte *) S.extensions;
+  }
+  if (name == GL_VERSION)
+    return (const GLubyte *) "OpenGL ES-CM 1.1 (wasmscreensaver on WebGL 2)";
+  return REAL(glGetString) (name);
+}
+
+void
+WRAP(glHint) (GLenum target, GLenum mode)
+{
+  switch (target) {
+  case GL_PERSPECTIVE_CORRECTION_HINT: case GL_POINT_SMOOTH_HINT:
+  case GL_LINE_SMOOTH_HINT: case GL_POLYGON_SMOOTH_HINT: case GL_FOG_HINT:
+  case GL_GENERATE_MIPMAP_HINT:
+    return;
+  default:
+    REAL(glHint) (target, mode);
+  }
+}
+
+void
+WRAP(glLineWidth) (GLfloat w)
+{
+  /* Browsers only support 1-pixel lines; WebGL errors on nothing, but keep
+     it explicit. */
+  REAL(glLineWidth) (w);
+}
+
+void
+WRAP(glPixelStorei) (GLenum pname, GLint param)
+{
+  /* GL_PACK_ROW_LENGTH etc. are fine in WebGL 2; nothing to adapt. */
+  REAL(glPixelStorei) (pname, param);
+}
+
+
+/***************************************************************************
+  Textures: track formats (for texture environments) and GL_GENERATE_MIPMAP
+ */
+
+static tex_info *
+tex_find (GLuint id, int create)
+{
+  for (int i = 0; i < S.ntextures; i++)
+    if (S.textures[i].id == id) return &S.textures[i];
+  if (!create) return NULL;
+  if (S.ntextures >= S.textures_size) {
+    S.textures_size = S.textures_size ? S.textures_size * 2 : 64;
+    S.textures = realloc (S.textures, S.textures_size * sizeof(*S.textures));
+  }
+  tex_info *t = &S.textures[S.ntextures++];
+  t->id = id; t->format = GL_RGBA; t->gen_mipmap = GL_FALSE;
+  return t;
+}
+
+void
+WRAP(glActiveTexture) (GLenum t)
+{
+  ff_init();
+  int u = t - GL_TEXTURE0;
+  if (u >= 0 && u < MAX_UNITS) S.active = u;
+  active_wanted = t;
+}
+
+void
+WRAP(glBindTexture) (GLenum target, GLuint id)
+{
+  ff_init();
+  sync_active();
+  if (target == GL_TEXTURE_2D) S.units[S.active].bound = id;
+  REAL(glBindTexture) (target, id);
+}
+
+void
+WRAP(glDeleteTextures) (GLsizei n, const GLuint *ids)
+{
+  ff_init();
+  for (int i = 0; i < n; i++) {
+    for (int k = 0; k < S.ntextures; k++)
+      if (S.textures[k].id == ids[i]) {
+        S.textures[k] = S.textures[--S.ntextures];
+        break;
+      }
+    for (int u = 0; u < MAX_UNITS; u++)
+      if (S.units[u].bound == ids[i]) S.units[u].bound = 0;
+  }
+  REAL(glDeleteTextures) (n, ids);
+}
+
+static GLenum
+base_format (GLint internal)
+{
+  switch (internal) {
+  case GL_ALPHA: case GL_LUMINANCE: case GL_LUMINANCE_ALPHA:
+  case GL_RGB: case GL_RGBA:
+    return internal;
+  case 1: return GL_LUMINANCE;
+  case 2: return GL_LUMINANCE_ALPHA;
+  case 3: case GL_RGB8: return GL_RGB;
+  case 4: case GL_RGBA8: case GL_BGRA_EXT: return GL_RGBA;
+  case GL_INTENSITY: return GL_LUMINANCE;
+  default: return GL_RGBA;
+  }
+}
+
+static void
+maybe_mipmap (GLenum target, GLint level)
+{
+  if (target != GL_TEXTURE_2D || level != 0) return;
+  tex_info *t = tex_find (S.units[S.active].bound, 0);
+  if (t && t->gen_mipmap) glGenerateMipmap (GL_TEXTURE_2D);
+}
+
+void
+WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
+                    GLsizei w, GLsizei h, GLint border,
+                    GLenum format, GLenum type, const void *data)
+{
+  ff_init();
+  sync_active();
+  /* Desktop-style internal formats (1..4, GL_RGB8, ...) become the
+     unsized GLES formats WebGL accepts with unsized external formats. */
+  GLenum base = base_format (internal);
+  if (format == GL_BGRA_EXT) {
+    ff_warn_once ("BGRA textures");
+    format = GL_RGBA;
+  }
+  if (target == GL_TEXTURE_2D && level == 0) {
+    tex_info *t = tex_find (S.units[S.active].bound, 1);
+    t->format = base;
+  }
+  GLint ifmt = (type == GL_UNSIGNED_BYTE) ? (GLint) format : internal;
+  if (ifmt == GL_INTENSITY) ifmt = GL_LUMINANCE;
+  REAL(glTexImage2D) (target, level, ifmt, w, h, border, format, type, data);
+  maybe_mipmap (target, level);
+}
+
+void
+WRAP(glTexSubImage2D) (GLenum target, GLint level, GLint x, GLint y,
+                       GLsizei w, GLsizei h, GLenum format, GLenum type,
+                       const void *data)
+{
+  sync_active();
+  if (format == GL_BGRA_EXT) format = GL_RGBA;
+  REAL(glTexSubImage2D) (target, level, x, y, w, h, format, type, data);
+  maybe_mipmap (target, level);
+}
+
+void
+WRAP(glCopyTexImage2D) (GLenum target, GLint level, GLenum internal,
+                        GLint x, GLint y, GLsizei w, GLsizei h, GLint border)
+{
+  ff_init();
+  sync_active();
+  GLenum base = base_format (internal);
+  if (target == GL_TEXTURE_2D && level == 0) {
+    tex_info *t = tex_find (S.units[S.active].bound, 1);
+    t->format = base;
+  }
+  REAL(glCopyTexImage2D) (target, level, base, x, y, w, h, border);
+  maybe_mipmap (target, level);
+}
+
+void
+WRAP(glCopyTexSubImage2D) (GLenum target, GLint level, GLint xo, GLint yo,
+                           GLint x, GLint y, GLsizei w, GLsizei h)
+{
+  sync_active();
+  REAL(glCopyTexSubImage2D) (target, level, xo, yo, x, y, w, h);
+  maybe_mipmap (target, level);
+}
+
+static int
+tex_param (GLenum target, GLenum pname, GLfloat v)
+{
+  ff_init();
+  sync_active();
+  if (pname == GL_GENERATE_MIPMAP) {
+    tex_info *t = tex_find (S.units[S.active].bound, 1);
+    t->gen_mipmap = v != 0;
+    return 1;
+  }
+  if (pname == GL_TEXTURE_WRAP_S || pname == GL_TEXTURE_WRAP_T) {
+    if ((GLenum) v == 0x2900 /* GL_CLAMP */) {
+      REAL(glTexParameteri) (target, pname, GL_CLAMP_TO_EDGE);
+      return 1;
+    }
+  }
+  if (pname == 0x8066 /* GL_TEXTURE_PRIORITY: desktop only */)
+    return 1;
+  return 0;
+}
+
+void WRAP(glTexParameteri) (GLenum t, GLenum p, GLint v)
+{ if (!tex_param (t, p, v)) REAL(glTexParameteri) (t, p, v); }
+void WRAP(glTexParameterf) (GLenum t, GLenum p, GLfloat v)
+{ if (!tex_param (t, p, v)) REAL(glTexParameterf) (t, p, v); }
+void WRAP(glTexParameteriv) (GLenum t, GLenum p, const GLint *v)
+{ if (!tex_param (t, p, v[0])) REAL(glTexParameteriv) (t, p, v); }
+void WRAP(glTexParameterfv) (GLenum t, GLenum p, const GLfloat *v)
+{ if (!tex_param (t, p, v[0])) REAL(glTexParameterfv) (t, p, v); }
+
+
+/***************************************************************************
+  Buffers and programs
+ */
+
+void
+WRAP(glBindBuffer) (GLenum target, GLuint b)
+{
+  ff_init();
+  if (target == GL_ARRAY_BUFFER) S.array_buffer = b;
+  else if (target == GL_ELEMENT_ARRAY_BUFFER) S.element_buffer = b;
+  REAL(glBindBuffer) (target, b);
+}
+
+void
+WRAP(glUseProgram) (GLuint p)
+{
+  ff_init();
+  sync_active();   /* GLSL hacks may use texture calls we don't wrap */
+  S.user_program = p;
+  S.current_program = p;
+  REAL(glUseProgram) (p);
+}
+
+
+/***************************************************************************
+  Shader generation
+ */
+
+/* Everything that changes the generated code goes into the key. */
+typedef uint64_t ff_key;
+
+enum {
+  K_LIGHTING   = 1u << 0,
+  K_TWO_SIDE   = 1u << 1,
+  K_COLORMAT   = 1u << 2,
+  K_NORMALIZE  = 1u << 3,
+  K_FLAT       = 1u << 4,
+  K_POINTS     = 1u << 5,
+  /* bits 8..15:  light mask */
+  /* bits 16..17: fog mode (0 none, 1 linear, 2 exp, 3 exp2) */
+  /* bits 18..20: alpha func (0 = no test) */
+  /* bits 21..26: clip plane mask */
+  /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
+  /* bits 40..47: unit 1 */
+};
+
+static int
+env_code (GLenum m)
+{
+  switch (m) {
+  case GL_REPLACE: return 1; case GL_DECAL: return 2; case GL_BLEND: return 3;
+  case GL_ADD: return 4; default: return 0;  /* MODULATE, COMBINE */
+  }
+}
+
+static int
+fmt_code (GLenum f)
+{
+  switch (f) {
+  case GL_ALPHA: return 1; case GL_LUMINANCE: return 2;
+  case GL_LUMINANCE_ALPHA: return 3; case GL_RGB: return 4; default: return 5;
+  }
+}
+
+static int
+afunc_code (GLenum f)
+{
+  return (f >= GL_NEVER && f <= GL_ALWAYS) ? (int) (f - GL_NEVER) : 7;
+}
+
+static ff_key
+current_key (GLenum prim)
+{
+  ff_key k = 0;
+  if (S.lighting) {
+    k |= K_LIGHTING;
+    if (S.two_side) k |= K_TWO_SIDE;
+    if (S.normalize) k |= K_NORMALIZE;
+    unsigned mask = 0;
+    for (int i = 0; i < MAX_LIGHTS; i++) if (S.light_on[i]) mask |= 1u << i;
+    k |= (ff_key) mask << 8;
+  }
+  if (S.color_material) k |= K_COLORMAT;
+  if (S.shade_model == GL_FLAT) k |= K_FLAT;
+  if (prim == GL_POINTS) k |= K_POINTS;
+  if (S.fog) {
+    int f = S.fog_mode == GL_LINEAR ? 1 : S.fog_mode == GL_EXP2 ? 3 : 2;
+    k |= (ff_key) f << 16;
+  }
+  if (S.alpha_test && S.alpha_func != GL_ALWAYS)
+    k |= (ff_key) (afunc_code (S.alpha_func) + 1) << 18;
+  unsigned cm = 0;
+  for (int i = 0; i < MAX_CLIP; i++) if (S.clip_on[i]) cm |= 1u << i;
+  k |= (ff_key) cm << 21;
+  for (int u = 0; u < MAX_UNITS; u++) {
+    tex_unit *t = &S.units[u];
+    if (!t->tex2d || !t->bound) continue;
+    tex_info *ti = tex_find (t->bound, 0);
+    unsigned bits = 1 | (env_code (t->env_mode) << 1) |
+                    (fmt_code (ti ? ti->format : GL_RGBA) << 4);
+    k |= (ff_key) bits << (32 + 8*u);
+  }
+  return k;
+}
+
+struct program {
+  ff_key key;
+  GLuint prog;
+  unsigned gen;
+  GLint u_mvp, u_mv, u_nm, u_tm[MAX_UNITS], u_tex[MAX_UNITS], u_envc[MAX_UNITS];
+  GLint u_point, u_model_amb, u_mat[2][5];
+  GLint u_lamb[MAX_LIGHTS], u_ldif[MAX_LIGHTS], u_lspec[MAX_LIGHTS];
+  GLint u_lpos[MAX_LIGHTS], u_lspot[MAX_LIGHTS], u_latt[MAX_LIGHTS];
+  GLint u_fogc, u_fogp, u_aref, u_clip[MAX_CLIP];
+};
+
+/* Small growable string builder. */
+typedef struct { char *s; size_t n, cap; } sb;
+static void
+sb_add (sb *b, const char *fmt, ...)
+{
+  va_list ap;
+  for (;;) {
+    va_start (ap, fmt);
+    size_t room = b->cap - b->n;
+    int w = vsnprintf (b->s ? b->s + b->n : NULL, b->s ? room : 0, fmt, ap);
+    va_end (ap);
+    if (b->s && (size_t) w < room) { b->n += w; return; }
+    b->cap = (b->cap + w + 1) * 2;
+    b->s = realloc (b->s, b->cap);
+  }
+}
+
+static const char *afunc_glsl[8] = {
+  "false", "a < r", "a == r", "a <= r", "a > r", "a != r", "a >= r", "true" };
+
+static GLuint
+compile (GLenum type, const char *src)
+{
+  GLuint sh = glCreateShader (type);
+  glShaderSource (sh, 1, &src, NULL);
+  glCompileShader (sh);
+  GLint ok = 0;
+  glGetShaderiv (sh, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[2048];
+    glGetShaderInfoLog (sh, sizeof(log), NULL, log);
+    fprintf (stderr, "gles1: shader compile failed:\n%s\n%s\n", log, src);
+  }
+  return sh;
+}
+
+static program *
+build_program (ff_key k)
+{
+  int lighting = !!(k & K_LIGHTING), two = !!(k & K_TWO_SIDE);
+  int colormat = !!(k & K_COLORMAT), norm = !!(k & K_NORMALIZE);
+  int flat = !!(k & K_FLAT), points = !!(k & K_POINTS);
+  unsigned lmask = (k >> 8) & 0xFF;
+  int fog = (k >> 16) & 3, afunc = (k >> 18) & 7, clipmask = (k >> 21) & 0x3F;
+  const char *q = flat ? "flat " : "";
+
+  sb v = {0}, f = {0};
+  sb_add (&v, "#version 300 es\nprecision highp float;\n"
+          "layout(location=0) in vec4 a_pos;\n"
+          "layout(location=1) in vec4 a_color;\n"
+          "layout(location=2) in vec3 a_normal;\n"
+          "layout(location=3) in vec4 a_tex0;\n"
+          "layout(location=4) in vec4 a_tex1;\n"
+          "uniform mat4 u_mvp, u_mv;\nuniform mat3 u_nm;\n"
+          "uniform float u_point;\n"
+          "%sout vec4 v_color;\n", q);
+  if (two) sb_add (&v, "%sout vec4 v_bcolor;\n", q);
+  sb_add (&f, "#version 300 es\nprecision highp float;\n"
+          "%sin vec4 v_color;\n", q);
+  if (two) sb_add (&f, "%sin vec4 v_bcolor;\n", q);
+  sb_add (&f, "out vec4 o_color;\n");
+
+  for (int u = 0; u < MAX_UNITS; u++) {
+    if (!((k >> (32 + 8*u)) & 1)) continue;
+    sb_add (&v, "uniform mat4 u_tm%d;\nout vec4 v_tex%d;\n", u, u);
+    sb_add (&f, "uniform sampler2D u_tex%d;\nuniform vec4 u_envc%d;\n"
+            "in vec4 v_tex%d;\n", u, u, u);
+  }
+  if (fog) {
+    sb_add (&v, "out float v_eyez;\n");
+    sb_add (&f, "in float v_eyez;\nuniform vec4 u_fogc;\n"
+            "uniform vec3 u_fogp;\n");  /* density, start, end */
+  }
+  if (afunc) sb_add (&f, "uniform float u_aref;\n");
+  for (int i = 0; i < MAX_CLIP; i++) {
+    if (!(clipmask & (1 << i))) continue;
+    sb_add (&v, "uniform vec4 u_clip%d;\nout float v_clip%d;\n", i, i);
+    sb_add (&f, "in float v_clip%d;\n", i);
+  }
+
+  if (lighting) {
+    sb_add (&v,
+      "uniform vec4 u_mat0[5], u_mat1[5];\n" /* amb dif spec emis shin */
+      "uniform vec4 u_lamb[%d], u_ldif[%d], u_lspec[%d], u_lpos[%d];\n"
+      "uniform vec4 u_lspot[%d];\n"          /* dir.xyz, cos(cutoff) */
+      "uniform vec4 u_latt[%d];\n"           /* kc kl kq exponent */
+      "uniform vec4 u_model_amb;\n",
+      MAX_LIGHTS, MAX_LIGHTS, MAX_LIGHTS, MAX_LIGHTS, MAX_LIGHTS, MAX_LIGHTS);
+    sb_add (&v,
+      "vec4 shade(vec3 P, vec3 N, vec4 amb, vec4 dif, vec4 spec, vec4 emis,\n"
+      "           float shin) {\n"
+      "  vec3 c = emis.rgb + amb.rgb * u_model_amb.rgb;\n");
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (!(lmask & (1u << i))) continue;
+      sb_add (&v,
+        "  {\n"
+        "    vec4 lp = u_lpos[%d];\n"
+        "    vec3 L; float att = 1.0;\n"
+        "    if (lp.w == 0.0) { L = normalize(lp.xyz); }\n"
+        "    else {\n"
+        "      vec3 d = lp.xyz - P; float dist = length(d); L = d / dist;\n"
+        "      vec4 a = u_latt[%d];\n"
+        "      att = 1.0 / max(a.x + a.y*dist + a.z*dist*dist, 1e-6);\n"
+        "      vec4 sp = u_lspot[%d];\n"
+        "      if (sp.w > -1.0) {\n"
+        "        float s = dot(-L, normalize(sp.xyz));\n"
+        "        att *= (s < sp.w) ? 0.0 : pow(max(s, 0.0), a.w);\n"
+        "      }\n"
+        "    }\n"
+        "    float nl = dot(N, L);\n"
+        "    vec3 lc = amb.rgb * u_lamb[%d].rgb;\n"
+        "    if (nl > 0.0) {\n"
+        "      lc += nl * dif.rgb * u_ldif[%d].rgb;\n"
+        "      vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));\n"
+        "      float nh = max(dot(N, H), 0.0);\n"
+        "      float sf = (shin == 0.0) ? 1.0 : pow(nh, shin);\n"
+        "      lc += sf * spec.rgb * u_lspec[%d].rgb;\n"
+        "    }\n"
+        "    c += att * lc;\n"
+        "  }\n", i, i, i, i, i, i);
+    }
+    sb_add (&v, "  return vec4(c, dif.a);\n}\n");
+  }
+
+  sb_add (&v, "void main() {\n"
+          "  vec4 eye = u_mv * a_pos;\n"
+          "  gl_Position = u_mvp * a_pos;\n");
+  if (points) sb_add (&v, "  gl_PointSize = u_point;\n");
+  if (lighting) {
+    sb_add (&v, "  vec3 P = eye.xyz / eye.w;\n"
+            "  vec3 N = u_nm * a_normal;\n");
+    if (norm) sb_add (&v, "  N = normalize(N);\n");
+    const char *amb = colormat ? "a_color" : "u_mat0[0]";
+    const char *dif = colormat ? "a_color" : "u_mat0[1]";
+    sb_add (&v, "  v_color = clamp(shade(P, N, %s, %s, u_mat0[2], u_mat0[3],"
+            " u_mat0[4].x), 0.0, 1.0);\n", amb, dif);
+    if (two) {
+      const char *bamb = colormat ? "a_color" : "u_mat1[0]";
+      const char *bdif = colormat ? "a_color" : "u_mat1[1]";
+      sb_add (&v, "  v_bcolor = clamp(shade(P, -N, %s, %s, u_mat1[2],"
+              " u_mat1[3], u_mat1[4].x), 0.0, 1.0);\n", bamb, bdif);
+    }
+  } else {
+    sb_add (&v, "  v_color = a_color;\n");
+  }
+  for (int u = 0; u < MAX_UNITS; u++)
+    if ((k >> (32 + 8*u)) & 1)
+      sb_add (&v, "  v_tex%d = u_tm%d * a_tex%d;\n", u, u, u);
+  if (fog) sb_add (&v, "  v_eyez = abs(eye.z / eye.w);\n");
+  for (int i = 0; i < MAX_CLIP; i++)
+    if (clipmask & (1 << i))
+      sb_add (&v, "  v_clip%d = dot(u_clip%d, eye);\n", i, i);
+  sb_add (&v, "}\n");
+
+  /* Fragment */
+  sb_add (&f, "void main() {\n");
+  for (int i = 0; i < MAX_CLIP; i++)
+    if (clipmask & (1 << i)) sb_add (&f, "  if (v_clip%d < 0.0) discard;\n", i);
+  if (two)
+    sb_add (&f, "  vec4 c = gl_FrontFacing ? v_color : v_bcolor;\n");
+  else
+    sb_add (&f, "  vec4 c = v_color;\n");
+  for (int u = 0; u < MAX_UNITS; u++) {
+    unsigned bits = (k >> (32 + 8*u)) & 0xFF;
+    if (!(bits & 1)) continue;
+    int env = (bits >> 1) & 7, fmt = (bits >> 4) & 7;
+    sb_add (&f, "  {\n    vec4 t = texture(u_tex%d, v_tex%d.xy / v_tex%d.w);\n",
+            u, u, u);
+    /* GLES 1.1 spec, tables 3.15 and 3.16.  fmt: 1 A, 2 L, 3 LA, 4 RGB,
+       5 RGBA.  Sampling L gives (L,L,L,1); A gives (0,0,0,A). */
+    int has_rgb = fmt != 1, has_a = fmt == 1 || fmt == 3 || fmt == 5;
+    const char *rgb = "c.rgb", *a = "c.a";
+    char rgbbuf[160];
+    switch (env) {
+    case 1: /* REPLACE */
+      rgb = has_rgb ? "t.rgb" : "c.rgb";
+      a = has_a ? "t.a" : "c.a";
+      break;
+    case 2: /* DECAL */
+      if (fmt == 4) rgb = "t.rgb";
+      else if (fmt == 5) rgb = "mix(c.rgb, t.rgb, t.a)";
+      break;
+    case 3: /* BLEND */
+      if (has_rgb) {
+        snprintf (rgbbuf, sizeof(rgbbuf),
+                  "mix(c.rgb, u_envc%d.rgb, t.rgb)", u);
+        rgb = rgbbuf;
+      }
+      a = has_a ? "c.a * t.a" : "c.a";
+      break;
+    case 4: /* ADD */
+      rgb = has_rgb ? "c.rgb + t.rgb" : "c.rgb";
+      a = has_a ? "c.a * t.a" : "c.a";
+      break;
+    default: /* MODULATE */
+      rgb = has_rgb ? "c.rgb * t.rgb" : "c.rgb";
+      a = has_a ? "c.a * t.a" : "c.a";
+      break;
+    }
+    sb_add (&f, "    c = clamp(vec4(%s, %s), 0.0, 1.0);\n  }\n", rgb, a);
+  }
+  if (fog) {
+    if (fog == 1)
+      sb_add (&f, "  float ff = (u_fogp.z - v_eyez) / (u_fogp.z - u_fogp.y);\n");
+    else if (fog == 2)
+      sb_add (&f, "  float ff = exp(-u_fogp.x * v_eyez);\n");
+    else
+      sb_add (&f, "  float ff = exp(-pow(u_fogp.x * v_eyez, 2.0));\n");
+    sb_add (&f, "  c.rgb = mix(u_fogc.rgb, c.rgb, clamp(ff, 0.0, 1.0));\n");
+  }
+  if (afunc)
+    sb_add (&f, "  { float a = c.a, r = u_aref; if (!(%s)) discard; }\n",
+            afunc_glsl[afunc - 1]);
+  sb_add (&f, "  o_color = c;\n}\n");
+
+  GLuint vs = compile (GL_VERTEX_SHADER, v.s);
+  GLuint fs = compile (GL_FRAGMENT_SHADER, f.s);
+  GLuint p = glCreateProgram();
+  glAttachShader (p, vs);
+  glAttachShader (p, fs);
+  glLinkProgram (p);
+  GLint ok = 0;
+  glGetProgramiv (p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[2048];
+    glGetProgramInfoLog (p, sizeof(log), NULL, log);
+    fprintf (stderr, "gles1: link failed: %s\n", log);
+  }
+  glDeleteShader (vs);
+  glDeleteShader (fs);
+  free (v.s);
+  free (f.s);
+
+  if (S.nprograms >= S.programs_size) {
+    S.programs_size = S.programs_size ? S.programs_size * 2 : 16;
+    S.programs = realloc (S.programs, S.programs_size * sizeof(*S.programs));
+  }
+  program *pr = &S.programs[S.nprograms++];
+  memset (pr, 0, sizeof(*pr));
+  pr->key = k;
+  pr->prog = p;
+  pr->gen = ~0u;
+#define LOC(field, name) pr->field = glGetUniformLocation (p, name)
+  LOC (u_mvp, "u_mvp"); LOC (u_mv, "u_mv"); LOC (u_nm, "u_nm");
+  LOC (u_point, "u_point");
+  LOC (u_model_amb, "u_model_amb");
+  LOC (u_fogc, "u_fogc"); LOC (u_fogp, "u_fogp"); LOC (u_aref, "u_aref");
+  char nm[32];
+  for (int u = 0; u < MAX_UNITS; u++) {
+    snprintf (nm, sizeof(nm), "u_tm%d", u);   LOC (u_tm[u], nm);
+    snprintf (nm, sizeof(nm), "u_tex%d", u);  LOC (u_tex[u], nm);
+    snprintf (nm, sizeof(nm), "u_envc%d", u); LOC (u_envc[u], nm);
+  }
+  pr->u_mat[0][0] = glGetUniformLocation (p, "u_mat0");
+  pr->u_mat[1][0] = glGetUniformLocation (p, "u_mat1");
+  for (int i = 0; i < MAX_LIGHTS; i++) {
+    snprintf (nm, sizeof(nm), "u_lamb[%d]", i);  LOC (u_lamb[i], nm);
+    snprintf (nm, sizeof(nm), "u_ldif[%d]", i);  LOC (u_ldif[i], nm);
+    snprintf (nm, sizeof(nm), "u_lspec[%d]", i); LOC (u_lspec[i], nm);
+    snprintf (nm, sizeof(nm), "u_lpos[%d]", i);  LOC (u_lpos[i], nm);
+    snprintf (nm, sizeof(nm), "u_lspot[%d]", i); LOC (u_lspot[i], nm);
+    snprintf (nm, sizeof(nm), "u_latt[%d]", i);  LOC (u_latt[i], nm);
+  }
+  for (int i = 0; i < MAX_CLIP; i++) {
+    snprintf (nm, sizeof(nm), "u_clip%d", i); LOC (u_clip[i], nm);
+  }
+#undef LOC
+  return pr;
+}
+
+static program *
+get_program (ff_key k)
+{
+  for (int i = 0; i < S.nprograms; i++)
+    if (S.programs[i].key == k) return &S.programs[i];
+  return build_program (k);
+}
+
+static void
+upload_uniforms (program *p)
+{
+  if (p->gen == S.gen) return;
+  p->gen = S.gen;
+
+  const GLfloat *mv = S.mv[S.mv_depth].m;
+  GLfloat mvp[16];
+  mat_mul (mvp, S.proj[S.proj_depth].m, mv);
+  glUniformMatrix4fv (p->u_mvp, 1, GL_FALSE, mvp);
+  glUniformMatrix4fv (p->u_mv, 1, GL_FALSE, mv);
+  if (p->u_point >= 0) glUniform1f (p->u_point, S.point_size);
+
+  if (p->u_nm >= 0) {
+    /* Normal matrix: inverse transpose of the upper 3x3 of the modelview,
+       which is the cofactor matrix divided by the determinant. */
+    GLfloat a00 = mv[0], a01 = mv[4], a02 = mv[8];
+    GLfloat a10 = mv[1], a11 = mv[5], a12 = mv[9];
+    GLfloat a20 = mv[2], a21 = mv[6], a22 = mv[10];
+    GLfloat c00 = a11*a22 - a12*a21, c01 = -(a10*a22 - a12*a20),
+            c02 = a10*a21 - a11*a20;
+    GLfloat c10 = -(a01*a22 - a02*a21), c11 = a00*a22 - a02*a20,
+            c12 = -(a00*a21 - a01*a20);
+    GLfloat c20 = a01*a12 - a02*a11, c21 = -(a00*a12 - a02*a10),
+            c22 = a00*a11 - a01*a10;
+    GLfloat det = a00*c00 + a01*c01 + a02*c02;
+    if (det == 0) det = 1;
+    GLfloat nm[9] = {           /* column-major */
+      c00/det, c10/det, c20/det,
+      c01/det, c11/det, c21/det,
+      c02/det, c12/det, c22/det };
+    glUniformMatrix3fv (p->u_nm, 1, GL_FALSE, nm);
+  }
+
+  for (int u = 0; u < MAX_UNITS; u++) {
+    if (p->u_tm[u] < 0) continue;
+    tex_unit *t = &S.units[u];
+    glUniformMatrix4fv (p->u_tm[u], 1, GL_FALSE, t->stack[t->depth].m);
+    glUniform1i (p->u_tex[u], u);
+    glUniform4fv (p->u_envc[u], 1, t->env_color);
+  }
+
+  if (p->key & K_LIGHTING) {
+    GLfloat mats[2][20];
+    for (int fside = 0; fside < 2; fside++) {
+      material *m = &S.mat[fside];
+      memcpy (mats[fside] + 0,  m->ambient, 16);
+      memcpy (mats[fside] + 4,  m->diffuse, 16);
+      memcpy (mats[fside] + 8,  m->specular, 16);
+      memcpy (mats[fside] + 12, m->emission, 16);
+      mats[fside][16] = m->shininess;
+      mats[fside][17] = mats[fside][18] = mats[fside][19] = 0;
+      if (p->u_mat[fside][0] >= 0)
+        glUniform4fv (p->u_mat[fside][0], 5, mats[fside]);
+    }
+    glUniform4fv (p->u_model_amb, 1, S.model_ambient);
+    for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (p->u_lpos[i] < 0) continue;
+      light *l = &S.lights[i];
+      glUniform4fv (p->u_lamb[i], 1, l->ambient);
+      glUniform4fv (p->u_ldif[i], 1, l->diffuse);
+      glUniform4fv (p->u_lspec[i], 1, l->specular);
+      glUniform4fv (p->u_lpos[i], 1, l->position);
+      GLfloat spot[4] = { l->spot_dir[0], l->spot_dir[1], l->spot_dir[2],
+                          l->spot_cutoff >= 180 ? -2.0f :
+                          (GLfloat) cos (l->spot_cutoff * M_PI / 180) };
+      glUniform4fv (p->u_lspot[i], 1, spot);
+      GLfloat att[4] = { l->atten[0], l->atten[1], l->atten[2], l->spot_exp };
+      glUniform4fv (p->u_latt[i], 1, att);
+    }
+  }
+  if (p->u_fogc >= 0) {
+    glUniform4fv (p->u_fogc, 1, S.fog_color);
+    glUniform3f (p->u_fogp, S.fog_density, S.fog_start, S.fog_end);
+  }
+  if (p->u_aref >= 0) glUniform1f (p->u_aref, S.alpha_ref);
+  for (int i = 0; i < MAX_CLIP; i++)
+    if (p->u_clip[i] >= 0) glUniform4fv (p->u_clip[i], 1, S.clip_eq[i]);
+}
+
+
+/***************************************************************************
+  Drawing
+ */
+
+static int
+type_size (GLenum t)
+{
+  switch (t) {
+  case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+  case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+  default: return 4;
+  }
+}
+
+static GLsizeiptr
+stream_alloc (GLsizeiptr bytes)
+{
+  bytes = (bytes + 15) & ~15;
+  if (S.vbo_used + bytes > S.vbo_size) {
+    GLsizeiptr sz = S.vbo_size ? S.vbo_size : 1 << 20;
+    while (sz < bytes) sz *= 2;
+    S.vbo_size = sz;
+    REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.stream_vbo);
+    glBufferData (GL_ARRAY_BUFFER, sz, NULL, GL_STREAM_DRAW);  /* orphan */
+    S.vbo_used = 0;
+  }
+  GLsizeiptr off = S.vbo_used;
+  S.vbo_used += bytes;
+  return off;
+}
+
+/* Points attribute `loc` at array `a` for vertices [first, first+count).
+   Client-memory arrays are copied into the streaming VBO so that vertex
+   `first` lands at index 0; buffer-backed ones are used in place. */
+static void
+bind_array (int loc, client_array *a, GLint first, GLsizei count,
+            int normalized_ok)
+{
+  int esize = a->size * type_size (a->type);
+  int stride = a->stride ? a->stride : esize;
+  GLboolean norm = (normalized_ok && a->type != GL_FLOAT) ? GL_TRUE : GL_FALSE;
+  glEnableVertexAttribArray (loc);
+  if (a->buffer) {
+    REAL(glBindBuffer) (GL_ARRAY_BUFFER, a->buffer);
+    glVertexAttribPointer (loc, a->size, a->type, norm, stride,
+                           (const char *) a->ptr + (intptr_t) first * stride);
+  } else {
+    GLsizeiptr bytes = (GLsizeiptr) (count - 1) * stride + esize;
+    GLsizeiptr off = stream_alloc (bytes);
+    REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.stream_vbo);
+    glBufferSubData (GL_ARRAY_BUFFER, off, bytes,
+                     (const char *) a->ptr + (intptr_t) first * stride);
+    glVertexAttribPointer (loc, a->size, a->type, norm, stride,
+                           (const void *) (intptr_t) off);
+  }
+}
+
+static void
+setup_draw (GLenum mode, GLint first, GLsizei count)
+{
+  if (!S.vao) {
+    glGenVertexArrays (1, &S.vao);
+    glGenBuffers (1, &S.stream_vbo);
+    glGenBuffers (1, &S.stream_ibo);
+  }
+  glBindVertexArray (S.vao);
+
+  program *p = get_program (current_key (mode));
+  if (S.current_program != p->prog) {
+    REAL(glUseProgram) (p->prog);
+    S.current_program = p->prog;
+  }
+  upload_uniforms (p);
+
+  if (S.vertex.enabled) bind_array (A_POS, &S.vertex, first, count, 0);
+  else { glDisableVertexAttribArray (A_POS);
+         glVertexAttrib4f (A_POS, 0, 0, 0, 1); }
+
+  if (S.color_a.enabled) bind_array (A_COLOR, &S.color_a, first, count, 1);
+  else { glDisableVertexAttribArray (A_COLOR);
+         glVertexAttrib4fv (A_COLOR, S.color); }
+
+  if (S.normal_a.enabled && (p->key & K_LIGHTING))
+    bind_array (A_NORMAL, &S.normal_a, first, count, 1);
+  else { glDisableVertexAttribArray (A_NORMAL);
+         glVertexAttrib4f (A_NORMAL, S.normal[0], S.normal[1], S.normal[2], 0); }
+
+  for (int u = 0; u < MAX_UNITS; u++) {
+    int loc = A_TEX0 + u;
+    if (S.texc[u].enabled && ((p->key >> (32 + 8*u)) & 1))
+      bind_array (loc, &S.texc[u], first, count, 0);
+    else { glDisableVertexAttribArray (loc);
+           glVertexAttrib4fv (loc, S.texcoord[u]); }
+  }
+}
+
+static void
+finish_draw (void)
+{
+  glBindVertexArray (0);
+  REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.array_buffer);
+  if (S.user_program && S.current_program != S.user_program) {
+    REAL(glUseProgram) (S.user_program);
+    S.current_program = S.user_program;
+  }
+}
+
+void
+WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
+{
+  ff_init();
+  if (S.user_program || count <= 0) {   /* the app's own shaders */
+    if (count > 0) REAL(glDrawArrays) (mode, first, count);
+    return;
+  }
+  setup_draw (mode, first, count);
+  REAL(glDrawArrays) (mode, 0, count);
+  finish_draw ();
+}
+
+void
+WRAP(glDrawElements) (GLenum mode, GLsizei count, GLenum type,
+                      const void *indices)
+{
+  ff_init();
+  if (S.user_program || count <= 0) {
+    if (count > 0) REAL(glDrawElements) (mode, count, type, indices);
+    return;
+  }
+
+  /* Find the index range so client arrays can be uploaded compactly,
+     then rebase the indices to start at 0. */
+  const void *idx = indices;
+  void *tmp = NULL;
+  if (S.element_buffer) {
+    /* Indices live in a buffer object: we can't scan them cheaply, so
+       upload whole client arrays.  jwzgles only uses client indices, so
+       this path is rare. */
+    if (S.vertex.enabled && !S.vertex.buffer)
+      ff_warn_once ("buffer indices with client arrays");
+    setup_draw (mode, 0, 65536);
+    glBindVertexArray (S.vao);
+    REAL(glBindBuffer) (GL_ELEMENT_ARRAY_BUFFER, S.element_buffer);
+    REAL(glDrawElements) (mode, count, type, indices);
+    finish_draw ();
+    return;
+  }
+
+  unsigned lo = ~0u, hi = 0;
+  int isz = type_size (type);
+  for (GLsizei i = 0; i < count; i++) {
+    unsigned v = (isz == 1) ? ((const uint8_t *) idx)[i]
+               : (isz == 2) ? ((const uint16_t *) idx)[i]
+               : ((const uint32_t *) idx)[i];
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (lo) {
+    tmp = malloc ((size_t) count * isz);
+    for (GLsizei i = 0; i < count; i++) {
+      if (isz == 1) ((uint8_t *) tmp)[i] = ((const uint8_t *) idx)[i] - lo;
+      else if (isz == 2) ((uint16_t *) tmp)[i] = ((const uint16_t *) idx)[i] - lo;
+      else ((uint32_t *) tmp)[i] = ((const uint32_t *) idx)[i] - lo;
+    }
+    idx = tmp;
+  }
+
+  setup_draw (mode, lo, hi - lo + 1);
+  /* The element buffer binding belongs to our VAO. */
+  REAL(glBindBuffer) (GL_ELEMENT_ARRAY_BUFFER, S.stream_ibo);
+  GLsizeiptr bytes = (GLsizeiptr) count * isz;
+  if (S.ibo_used + bytes > S.ibo_size) {
+    GLsizeiptr sz = S.ibo_size ? S.ibo_size : 1 << 18;
+    while (sz < bytes) sz *= 2;
+    S.ibo_size = sz;
+    glBufferData (GL_ELEMENT_ARRAY_BUFFER, sz, NULL, GL_STREAM_DRAW);
+    S.ibo_used = 0;
+  }
+  GLsizeiptr off = S.ibo_used;
+  S.ibo_used += (bytes + 3) & ~3;
+  glBufferSubData (GL_ELEMENT_ARRAY_BUFFER, off, bytes, idx);
+  REAL(glDrawElements) (mode, count, type, (const void *) (intptr_t) off);
+  finish_draw ();
+  free (tmp);
+}

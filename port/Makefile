@@ -18,9 +18,19 @@ OBJ     ?= build/obj
 CC      := emcc
 AR      := emar
 
-HACKS_X11 := substrate
-HACKS_GL  :=
+HACKS_X11 := substrate rdbomb xmatrix
+HACKS_GL  := gears
 HACKS     := $(HACKS_X11) $(HACKS_GL)
+
+# Hacks built from more than one source file (see hacks/Makefile.in and
+# hacks/glx/Makefile.in for the native equivalents).
+EXTRA_SRC_gears := $(UP)/hacks/glx/normals.c $(UP)/hacks/glx/involute.c
+
+# Bundled images: hacks include "images/gen/NAME_png.h", generated from
+# hacks/images/NAME.png by upstream's bin2c.  We generate them under build/.
+GEN     := build/gen
+IMAGES  := $(wildcard $(UP)/hacks/images/*.png)
+GEN_HDRS := $(patsubst $(UP)/hacks/images/%.png,$(GEN)/images/gen/%_png.h,$(IMAGES))
 
 DEBUG   ?= 0
 ifeq ($(DEBUG),1)
@@ -53,6 +63,8 @@ DEFS := \
 INCS := \
   -Iinclude \
   -Isrc \
+  -Ithird_party \
+  -I$(GEN) \
   -I$(UP) \
   -I$(UP)/utils \
   -I$(UP)/jwxyz \
@@ -73,12 +85,14 @@ CFLAGS := -std=gnu99 -D_GNU_SOURCE -include src/web-prelude.h $(OPT) $(WARN) $(D
 # the Android host and the network/thread bits that make no sense here.
 COMMON_SRC := \
   src/jwxyz-web.c \
+  src/gles1-webgl2.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
   $(UP)/jwxyz/jwxyz-image.c \
   $(UP)/jwxyz/jwxyz-timers.c \
   $(UP)/jwxyz/jwzgles.c \
+  $(UP)/utils/aligned_malloc.c \
   $(UP)/utils/colorbars.c \
   $(UP)/utils/colors.c \
   $(UP)/utils/doubletime.c \
@@ -107,6 +121,7 @@ GL_COMMON_SRC := \
   $(UP)/hacks/glx/fps-gl.c \
   $(UP)/hacks/glx/gllist.c \
   $(UP)/hacks/glx/gltrackball.c \
+  $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
   $(UP)/hacks/glx/rotator.c \
   $(UP)/hacks/glx/sphere.c \
@@ -130,45 +145,65 @@ $(OBJ)/lib $(OBJ)/hacks $(OUT):
 $(OBJ)/libxss.a: $(LIB_OBJS)
 	$(AR) rcs $@.tmp $^ && mv -f $@.tmp $@
 
+# WebGL calls that src/gles1-webgl2.c intercepts to provide GLES 1
+# fixed-function behavior on WebGL 2 (see the comment at the top of it).
+WRAPPED_GL := glEnable glDisable glIsEnabled glDrawArrays glDrawElements \
+  glGetIntegerv glGetFloatv glGetBooleanv glGetString \
+  glTexImage2D glTexSubImage2D glCopyTexImage2D glCopyTexSubImage2D \
+  glTexParameteri glTexParameterf glTexParameteriv glTexParameterfv \
+  glBindTexture glActiveTexture glDeleteTextures glHint glBindBuffer \
+  glUseProgram glLineWidth glPixelStorei
+
+comma := ,
+empty :=
+space := $(empty) $(empty)
+
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
-#  - LEGACY_GL_EMULATION: GLES 1 fixed-function calls from jwxyz-gl.c
-#    (and jwzgles.c for GL hacks) are emulated on top of WebGL.
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
   -sEXPORT_ES6=1 \
   -sENVIRONMENT=web \
   -sALLOW_MEMORY_GROWTH=1 \
-  -sLEGACY_GL_EMULATION=1 \
-  -sGL_UNSAFE_OPTS=0 \
   -sMIN_WEBGL_VERSION=2 \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
   -Wl,--wrap=ya_rand_init \
+  -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
 
-hackname = $(notdir $(basename $(1)))
-
+# One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
+#   $(1) name  $(2) main source  $(3) extra cflags
 define hack_rule
 $(1): $(OUT)/$(1).js
-$(OBJ)/hacks/$(1).o: $(2) | $(OBJ)/hacks
+$(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
+  $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
+$(foreach s,$(2) $(EXTRA_SRC_$(1)),
+$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) -c $$< -o $$@
+)
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) -DXSS_HACK=$(1) -c $$< -o $$@
-$(OUT)/$(1).js: $(OBJ)/hacks/$(1).o $(OBJ)/hacks/$(1)-entry.o $(4) src/library_xss.js | $(OUT)
-	$$(CC) $$(LDFLAGS) -o $$@ $(OBJ)/hacks/$(1).o $(OBJ)/hacks/$(1)-entry.o $(4)
+$(OUT)/$(1).js: $$($(1)_OBJS) $(OBJ)/libxss.a src/library_xss.js | $(OUT)
+	$$(CC) $$(LDFLAGS) -o $$@ $$($(1)_OBJS) $(OBJ)/libxss.a
 endef
-$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,,$(OBJ)/libxss.a)))
-$(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL,$(OBJ)/libxss.a)))
+$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,)))
+$(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL)))
+
+$(GEN)/images/gen/%_png.h: $(UP)/hacks/images/%.png
+	@mkdir -p $(dir $@)
+	$(UP)/utils/bin2c $< $@
 
 all: $(HACKS) $(OUT)/hacks.json
 
-$(OUT)/hacks.json: Makefile | $(OUT)
-	echo '$(HACKS)' | tr ' ' '\n' | sed '/^$$/d' | \
-	  awk 'BEGIN{printf "["} NR>1{printf ","} {printf "\"%s\"",$$0} END{print "]"}' > $@
+# Manifest for the loader and settings UI: names, descriptions and the
+# option definitions from upstream's hacks/config/*.xml.
+$(OUT)/hacks.json: tools/gen-manifest.py Makefile | $(OUT)
+	python3 tools/gen-manifest.py --config $(UP)/hacks/config \
+	  --x11 "$(HACKS_X11)" --gl "$(HACKS_GL)" -o $@
 
 clean:
 	rm -rf build web/hacks

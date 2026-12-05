@@ -43,10 +43,12 @@
   const manifests = new Map();   // base -> Promise<string[]>
   const factories = new Map();   // module URL -> Promise<factory>
 
+  /* hacks.json: [{name, title, kind, description, author, options}] */
   function loadManifest(base) {
     if (!manifests.has(base)) {
       manifests.set(base, fetch(base + 'hacks.json')
         .then((r) => (r.ok ? r.json() : []))
+        .then((list) => list.map((h) => (typeof h === 'string' ? { name: h } : h)))
         .catch(() => []));
     }
     return manifests.get(base);
@@ -114,7 +116,8 @@
 
     async _init() {
       const c = this.config;
-      let pool = c.hacks || (c.hack ? [c.hack] : await loadManifest(this.base));
+      this.manifest = await loadManifest(this.base);
+      const pool = c.hacks || (c.hack ? [c.hack] : this.manifest.map((h) => h.name));
       this.pool = pool.slice();
       if (c.selector) return this.showPicker();
       if (c.hack) return this.load(c.hack);
@@ -212,8 +215,10 @@
       h.textContent = 'Choose a screen saver';
       p.appendChild(h);
       for (const name of this.pool) {
+        const info = this.manifest.find((h) => h.name === name) || {};
         const b = document.createElement('button');
-        b.textContent = name;
+        b.textContent = info.title || name;
+        if (info.description) b.title = info.description;
         b.onclick = () => { this.config.hack = name; this.load(name); };
         p.appendChild(b);
       }
