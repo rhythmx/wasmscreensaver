@@ -119,6 +119,8 @@ def main():
                 desc, author = describe(root)
                 entry.update({
                     "title": root.get("_label", name),
+                    # Uses screenshots or photos via grabclient.
+                    "images": root.find(".//xscreensaver-image") is not None,
                     "description": desc,
                     "author": author,
                     "options": parse_options(root),

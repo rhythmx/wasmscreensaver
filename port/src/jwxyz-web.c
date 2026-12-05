@@ -71,6 +71,9 @@ extern unsigned char *xss_js_render_text (int id, const char *utf8,
                                           int antialias_p, int render_p,
                                           int *metrics_ret);
 extern char *xss_js_unicode_name (unsigned long uc);
+extern unsigned char *xss_js_take_image (int screenshot_p, int w, int h,
+                                         int *w_ret, int *h_ret,
+                                         char **name_ret);
 
 /* Provided by hack-entry.c, compiled once per hack. */
 extern struct xscreensaver_function_table *xss_hack_table;
@@ -556,15 +559,59 @@ jwxyz_unicode_character_name (Display *dpy, Font fid, unsigned long uc)
 
 
 /***************************************************************************
-  Images, assets and URLs.  Stubs for now: the browser image provider
-  (screenshots, galleries) and bundled assets come in later steps.
+  Images
+
+  utils/grabclient.c calls this (synchronously, as on Android) when a hack
+  wants a screenshot or a photo.  The page's image provider (see
+  web/xscreensaver.js) keeps decoded images ready, so we can hand one over
+  without waiting.  Returning NULL makes grabclient draw color bars, which
+  is also what native xscreensaver does when it has no image.
  */
 
 char *
 jwxyz_draw_random_image (Display *dpy, Drawable drawable, GC gc,
                          XRectangle *geom)
 {
-  return NULL;
+  Bool images_p =
+    get_boolean_resource (dpy, "chooseRandomImages", "ChooseRandomImages");
+  Bool grab_p =
+    get_boolean_resource (dpy, "grabDesktopImages", "GrabDesktopImages");
+
+  if (!images_p && !grab_p)
+    return NULL;
+
+  if (grab_p && images_p) {
+    grab_p = !(random() & 5);    /* if both, screenshot 1/5th of the time */
+    images_p = !grab_p;
+  }
+
+  int w = 0, h = 0;
+  char *name = NULL;
+  unsigned char *px =
+    xss_js_take_image (grab_p, drawable->frame.width, drawable->frame.height,
+                       &w, &h, &name);
+  if (!px) {
+    /* Try the other kind before giving up. */
+    if (get_boolean_resource (dpy, grab_p ? "chooseRandomImages"
+                                          : "grabDesktopImages", ""))
+      px = xss_js_take_image (!grab_p, drawable->frame.width,
+                              drawable->frame.height, &w, &h, &name);
+    if (!px) return NULL;
+  }
+
+  XImage *img = XCreateImage (dpy, NULL, visual_depth (NULL, NULL),
+                              ZPixmap, 0, (char *) px, w, h, 0, w * 4);
+  int x = ((int) drawable->frame.width  - w) / 2;
+  int y = ((int) drawable->frame.height - h) / 2;
+  XPutImage (dpy, drawable, gc, img, 0, 0, x, y, w, h);
+  if (geom) {
+    geom->x = x;
+    geom->y = y;
+    geom->width  = w;
+    geom->height = h;
+  }
+  XDestroyImage (img);   /* frees px */
+  return name ? name : strdup ("image");
 }
 
 /* Decodes images that hacks carry inside themselves (images/gen/*_png.h).
@@ -670,15 +717,37 @@ xss_defaults (void)
   return out;
 }
 
+static void
+apply_settings (struct running_hack *rh, const char *settings)
+{
+  if (!settings) return;
+  char *copy = strdup (settings), *line, *save = NULL;
+  for (line = strtok_r (copy, "\n", &save); line;
+       line = strtok_r (NULL, "\n", &save)) {
+    char *tab = strchr (line, '\t');
+    if (tab) {
+      *tab = 0;
+      res_set_user (rh, line, tab + 1);
+    } else {
+      res_set_user (rh, line, "");
+    }
+  }
+  free (copy);
+}
+
 /* Sets up the hack on the module's canvas.
 
-   settings: "key\tvalue\n" pairs from the page's config; keys are resource
-             names or command-line options.
+   base:     "key\tvalue\n" pairs that act as site-wide defaults: the
+             hack's own defaults override them (e.g. grabDesktopImages).
+   settings: "key\tvalue\n" pairs from the page's config for this hack;
+             keys are resource names or command-line options.  These
+             override everything.
    seed:     PRNG seed, or 0 for a random one.
 
    Returns 1 on success. */
 EMSCRIPTEN_KEEPALIVE int
-xss_start (int w, int h, const char *settings, unsigned int seed)
+xss_start (int w, int h, const char *base, const char *settings,
+           unsigned int seed)
 {
   struct running_hack *rh = &RH;
   memset (rh, 0, sizeof(*rh));
@@ -717,24 +786,12 @@ xss_start (int w, int h, const char *settings, unsigned int seed)
   };
   for (int i = 0; i < countof(default_defaults); i++)
     res_set (rh, default_defaults[i].key, default_defaults[i].val);
+  apply_settings (rh, base);
 
   for (const char *const *defs = rh->xsft->defaults; defs && *defs; defs++)
     res_parse_default (rh, *defs);
 
-  if (settings) {
-    char *copy = strdup (settings), *line, *save = NULL;
-    for (line = strtok_r (copy, "\n", &save); line;
-         line = strtok_r (NULL, "\n", &save)) {
-      char *tab = strchr (line, '\t');
-      if (tab) {
-        *tab = 0;
-        res_set_user (rh, line, tab + 1);
-      } else {
-        res_set_user (rh, line, "");
-      }
-    }
-    free (copy);
-  }
+  apply_settings (rh, settings);
 
   /* Like Android: X11 hacks draw Xlib into GL textures; GL hacks get a
      CPU-side Xlib for the occasional XImage/Pixmap they use. */

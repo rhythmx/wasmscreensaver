@@ -81,8 +81,36 @@ example `python3 -m http.server -d web`, then open `index.html`
 | `seed` | `0` | PRNG seed; `0` = random. With a fixed seed, a hack makes the same random choices on every run. |
 | `pixelRatio` | `1` | Canvas pixels per CSS pixel; `"device"` uses `devicePixelRatio` |
 | `base` | `hacks/` next to the loader | Where the hack modules live |
+| `images` | none | Image sources for hacks that load images (see below) |
 
 The element fires `xscreensaver:start` with `detail.name` when a hack starts.
+
+### Images
+
+29 hacks load images, as the native `xscreensaver-getimage` does: either a
+grab of the screen (decayscreen, distort, ...) or a picture from a folder
+(glslideshow, carousel, ...). The manifest marks them with `"images": true`.
+In the browser they get images from the `images` config:
+
+```json
+"images": {
+  "gallery": ["photos/a.jpg", "photos/b.jpg"],
+  "screenshot": "ask",
+  "fallback": "photos/default.jpg"
+}
+```
+
+- `gallery`: an array of image URLs, or the URL of a JSON array. Images
+  from another origin need CORS headers. Shuffled unless `seed` is set.
+- `screenshot`: `false` (never), `"ask"` (show a prompt the first time an
+  image hack starts, then call `getDisplayMedia`), or `"tab"` (call it right
+  away, preferring the current tab, so the hack melts the page it is on).
+  Browsers allow screen capture only after a user gesture and with consent;
+  if it is refused, the hack uses the gallery or the fallback.
+- `fallback`: shown when nothing else is available.
+
+Screenshots are cropped to cover the canvas; gallery images are fitted
+inside it. `capture-test.html` is a demo of `"tab"` mode.
 
 ## Hack manifest
 
@@ -102,7 +130,6 @@ or `hacks/glx/Makefile.in` for what the native build links).
 
 - X11 GC functions other than `GXcopy` (`GXxor`, `GXinvert`, ...) are
   ignored: WebGL has no logic ops. About a dozen hacks use them.
-- Screenshots, image galleries, bundled image assets and URL text sources
-  are stubbed out; they arrive with the browser image provider.
+- URL text sources (`-text-url`) and asset folders are stubbed out.
 - Lines are always 1 pixel wide (`glLineWidth` is capped by browsers).
 - `GL_COMBINE` texture environments fall back to `GL_MODULATE`.

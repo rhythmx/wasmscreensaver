@@ -18,7 +18,17 @@
 <script src="xscreensaver.js"></script>
 <script>
   const q = new URLSearchParams(location.search);
-  const config = { selector: !q.get('hack'), duration: 60 };
+  const config = {
+    selector: !q.get('hack'),
+    duration: 60,
+    // Pictures for hacks that use them (decayscreen, glslideshow, ...).
+    images: {
+      gallery: q.get('gallery') || 'test-images/gallery.json',
+      screenshot: q.get('screenshot') ?? 'ask',
+      fallback: 'test-images/bars.jpg',
+    },
+  };
+  if (config.images.screenshot === 'false') config.images.screenshot = false;
   if (q.get('hack')) config.hack = q.get('hack');
   if (q.get('seed')) config.seed = +q.get('seed');
   if (q.get('fps')) config.fps = true;

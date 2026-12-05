@@ -165,4 +165,20 @@ addToLibrary({
   },
 
   xss_js_unicode_name: (uc) => 0,
+
+  // Hands the next ready image to grabclient (see jwxyz_draw_random_image).
+  // The page's provider returns { data: Uint8ClampedArray RGBA, width,
+  // height, name } already scaled to fit w x h, or null if none is ready.
+  xss_js_take_image__deps: ['malloc', '$stringToNewUTF8'],
+  xss_js_take_image: (screenshotP, w, h, wRet, hRet, nameRet) => {
+    var take = Module['xssTakeImage'];
+    var img = take ? take(!!screenshotP, w, h) : null;
+    if (!img || !img.width || !img.height) return 0;
+    var ptr = _malloc(img.data.length);
+    HEAPU8.set(img.data, ptr);
+    HEAP32[wRet >> 2] = img.width;
+    HEAP32[hRet >> 2] = img.height;
+    HEAPU32[nameRet >> 2] = stringToNewUTF8(img.name || 'image');
+    return ptr;
+  },
 });

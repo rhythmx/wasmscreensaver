@@ -18,8 +18,8 @@ OBJ     ?= build/obj
 CC      := emcc
 AR      := emar
 
-HACKS_X11 := substrate rdbomb xmatrix
-HACKS_GL  := gears
+HACKS_X11 := substrate rdbomb xmatrix decayscreen
+HACKS_GL  := gears glslideshow
 HACKS     := $(HACKS_X11) $(HACKS_GL)
 
 # Hacks built from more than one source file (see hacks/Makefile.in and
