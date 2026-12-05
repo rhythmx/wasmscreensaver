@@ -9,10 +9,9 @@
  * (JoinMiter with the 11 degree miter limit, JoinBevel, JoinRound).  Hacks
  * with thick lines (celtic, compass, anemone, ...) looked visibly wrong.
  *
- * The X server's drawable and GC are replaced by the small shim below;
- * spans come out through jwxyz_mi_fill_spans() in jwxyz-gl-fixes.c, which
- * turns them into rectangles for the vtable's fill_rects, so GC function,
- * clip mask and colour handling are shared with everything else.  The
+ * The X server's drawable and GC are replaced by the small shim in
+ * mi-shim.h; spans come out through jwxyz_mi_fill_spans() in
+ * jwxyz-gl-fixes.c as rectangles for the vtable's fill_rects.  The
  * span-group logic ("touch each pixel once" for rops like GXxor) is kept.
  *
  * Original copyright notices follow.
@@ -67,77 +66,7 @@ SOFTWARE.
 /* Author:  Keith Packard, MIT X Consortium */
 
 
-/* ------------------------------------------------------------------ shim */
-
-#include <math.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "jwxyzI.h"
-#include "jwzglesI.h"
-#include "jwxyz-web.h"
-
-static void *
-xallocarray (size_t n, size_t size)
-{
-  return (size && n > SIZE_MAX / size) ? NULL : malloc (n * size);
-}
-
-static void *
-mi_reallocarray (void *p, size_t n, size_t size)
-{
-  return (size && n > SIZE_MAX / size) ? NULL : realloc (p, n * size);
-}
-
-#define reallocarray mi_reallocarray
-#define XNFreallocarray mi_reallocarray
-typedef unsigned long XID;
-
-#define MAXSHORT 32767
-#define MINSHORT (-MAXSHORT - 1)
-#define TRUE 1
-#define FALSE 0
-
-/* X protocol coordinates are 16 bits. */
-typedef struct { short x, y; } DDXPointRec, *DDXPointPtr;
-typedef struct { short x, y; unsigned short width, height; } xRectangle;
-
-typedef struct mi_drawable {
-  int x, y;                     /* unused: miTranslate is 0 */
-} *DrawablePtr;
-
-struct mi_gc;
-struct mi_gc_ops {
-  void (*FillSpans) (DrawablePtr, struct mi_gc *, int n, DDXPointPtr,
-                     int *widths, int sorted);
-  void (*PolyFillRect) (DrawablePtr, struct mi_gc *, int n, xRectangle *);
-  void (*PolyPoint) (DrawablePtr, struct mi_gc *, int mode, int n,
-                     DDXPointPtr);
-};
-
-typedef struct mi_gc {
-  int lineWidth, lineStyle, capStyle, joinStyle, fillStyle, alu;
-  int miTranslate;
-  unsigned long fgPixel, bgPixel;
-  const struct mi_gc_ops *ops;
-  /* where the spans go */
-  Display *dpy;
-  Drawable d;
-  GC gc;
-} *GCPtr;
-
-typedef union { unsigned long val; } ChangeGCVal;
-#define NullClient 0
-#define ChangeGC(client, pGC, mask, v) ((pGC)->fgPixel = (v)->val)
-#define ValidateGC(pDraw, pGC) ((void) 0)
-
-static int
-ICEIL (double x)
-{
-  int _cTmp = x;
-  return ((x == _cTmp) || (x < 0.0)) ? _cTmp : _cTmp + 1;
-}
+#include "mi-shim.h"
 
 /* From mi/miwideline.h. */
 
@@ -2111,65 +2040,15 @@ miWideLine(DrawablePtr pDrawable, GCPtr pGC,
 
 /* ------------------------------------------------------- entry points */
 
-static void
-mi_fill_spans (DrawablePtr pDraw, GCPtr pGC, int n, DDXPointPtr pts,
-               int *widths, int sorted)
-{
-  /* DDXPointRec and XPoint are both {short x, y}. */
-  jwxyz_mi_fill_spans (pGC->dpy, pGC->d, pGC->gc, pGC->fgPixel, n,
-                       (const XPoint *) pts, widths);
-}
-
-static void
-mi_poly_fill_rect (DrawablePtr pDraw, GCPtr pGC, int n, xRectangle *r)
-{
-  XRectangle *xr = malloc (n * sizeof(*xr));
-  if (!xr) return;
-  for (int i = 0; i < n; i++) {
-    xr[i].x = r[i].x;
-    xr[i].y = r[i].y;
-    xr[i].width = r[i].width;
-    xr[i].height = r[i].height;
-  }
-  JWXYZ_VTBL(pGC->dpy)->fill_rects (pGC->dpy, pGC->d, pGC->gc, xr, n,
-                                    pGC->fgPixel);
-  free (xr);
-}
-
-static void
-mi_poly_point (DrawablePtr pDraw, GCPtr pGC, int mode, int n, DDXPointPtr p)
-{
-  for (int i = 0; i < n; i++) {
-    int w = 1;
-    mi_fill_spans (pDraw, pGC, 1, &p[i], &w, TRUE);
-  }
-}
-
-static const struct mi_gc_ops mi_ops = {
-  mi_fill_spans, mi_poly_fill_rect, mi_poly_point
-};
-
 /* XDrawLines with line_width >= 1 (dashes are drawn solid, as before). */
 void
 jwxyz_mi_wide_line (Display *dpy, Drawable d, GC gc,
                     const XPoint *points, int npoints, int mode)
 {
   if (npoints < 1) return;
-  XGCValues *gcv = JWXYZ_VTBL(dpy)->gc_gcv (gc);
   struct mi_drawable draw = { 0, 0 };
-  struct mi_gc mgc = { 0 };
-  mgc.lineWidth = gcv->line_width;
-  mgc.lineStyle = LineSolid;
-  mgc.capStyle  = gcv->cap_style;
-  mgc.joinStyle = gcv->join_style;
-  mgc.fillStyle = FillSolid;        /* jwxyz has no fill styles */
-  mgc.alu       = gcv->function;
-  mgc.fgPixel   = gcv->foreground;
-  mgc.bgPixel   = gcv->background;
-  mgc.ops = &mi_ops;
-  mgc.dpy = dpy;
-  mgc.d = d;
-  mgc.gc = gc;
+  struct mi_gc mgc;
+  mi_gc_init (&mgc, dpy, d, gc);
 
   DDXPointPtr p = malloc (npoints * sizeof(*p));
   if (!p) return;

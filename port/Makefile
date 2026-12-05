@@ -98,6 +98,7 @@ COMMON_SRC := \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
   src/miwideline.c \
+  src/miarc.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \

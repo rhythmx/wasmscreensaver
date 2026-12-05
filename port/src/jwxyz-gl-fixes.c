@@ -42,6 +42,13 @@
  * back through jwxyz_mi_fill_spans() and go out as rectangles.  Zero-width
  * lines stay with jwxyz-gl.c.
  *
+ * XDrawArc(s), XFillArc(s)
+ *
+ * jwxyz-gl.c draws arcs as GL strips through points on the ellipse, which
+ * put edge pixels on other sides of the outline than X does, and its wide
+ * arcs have no caps or joins.  All arcs go to the X server's code instead
+ * (miarc.c), like wide lines.
+ *
  * XCreateGC
  *
  * jwxyz's default line_width is 1, X's is 0 (thin lines).  The two looked
@@ -361,6 +368,7 @@ jwxyz_web_patch_vtable (Display *dpy)
     gl_put_image = vtbl->PutImage;
     vtbl->PutImage = web_put_image;
   }
+  vtbl->draw_arc = jwxyz_mi_arc;
   if (vtbl->CreateGC != web_create_gc) {
     gl_create_gc = vtbl->CreateGC;
     vtbl->CreateGC = web_create_gc;
