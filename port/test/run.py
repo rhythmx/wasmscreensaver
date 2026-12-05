@@ -157,7 +157,11 @@ def run_native(t, display, image):
                XSS_FRAMES=','.join(map(str, t['frames'])), XSS_OUT=out,
                XSS_IMAGE=image + '.ppm')
     args = [os.path.join(NATIVE_BIN, t['hack']),
-            '-geometry', f"{t['width']}x{t['height']}+0+0"]
+            '-geometry', f"{t['width']}x{t['height']}+0+0",
+            # Xt's shell reads *minWidth/*minHeight (deco has them as its
+            # own resources) and, with no base size, XWMGeometry adds the
+            # min size to -geometry: deco's window came out 340x220.
+            '-xrm', '*baseWidth: 0', '-xrm', '*baseHeight: 0']
     for k, v in t.get('settings', {}).items():
         if not k.startswith('-'):           # a resource name
             args += ['-xrm', f'*{k}: {v}']

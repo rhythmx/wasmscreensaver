@@ -32,6 +32,21 @@
  * the top edge come out as vertical streaks down the drawable (bsod's
  * MacsBug mode draws glyphs at negative y).  Clip the left and top edges
  * first, as X does (for 1bpp images, in whole bytes only).
+ *
+ * XDrawLines, XDrawSegments (and so XDrawLine, XDrawRectangle)
+ *
+ * With line_width >= 1, X draws lines with miWideLine: filled polygons
+ * with caps and joins (see miwideline.c).  jwxyz-gl.c draws them as
+ * 1-pixel GL lines, or a bare parallelogram for a single segment.  Lines
+ * with line_width >= 1 go to the X server's code here; its spans come
+ * back through jwxyz_mi_fill_spans() and go out as rectangles.  Zero-width
+ * lines stay with jwxyz-gl.c.
+ *
+ * XCreateGC
+ *
+ * jwxyz's default line_width is 1, X's is 0 (thin lines).  The two looked
+ * the same in jwxyz-gl.c, but no longer do now that width 1 means a wide
+ * line, so new GCs get X's default.
  */
 
 #include <stdlib.h>
@@ -267,6 +282,73 @@ web_put_image (Display *dpy, Drawable d, GC gc, XImage *image,
   return gl_put_image (dpy, d, gc, image, src_x, src_y, dest_x, dest_y, w, h);
 }
 
+/* Spans from miwideline.c: one per row, mostly in y order, so runs of
+   equal spans on consecutive rows become one taller rectangle. */
+void
+jwxyz_mi_fill_spans (Display *dpy, Drawable d, GC gc, unsigned long pixel,
+                     int n, const XPoint *pts, const int *widths)
+{
+  XRectangle stack[64], *rects = stack;
+  if (n > 64 && !(rects = malloc (n * sizeof(*rects))))
+    return;
+  int nrects = 0;
+  for (int i = 0; i < n; i++) {
+    if (widths[i] <= 0) continue;
+    XRectangle *r = nrects ? &rects[nrects - 1] : NULL;
+    if (r && r->x == pts[i].x && r->width == widths[i] &&
+        r->y + r->height == pts[i].y) {
+      r->height++;
+      continue;
+    }
+    r = &rects[nrects++];
+    r->x = pts[i].x;
+    r->y = pts[i].y;
+    r->width = widths[i];
+    r->height = 1;
+  }
+  if (nrects)
+    JWXYZ_VTBL(dpy)->fill_rects (dpy, d, gc, rects, nrects, pixel);
+  if (rects != stack)
+    free (rects);
+}
+
+static GC (*gl_create_gc) (Display *, Drawable, unsigned long, XGCValues *);
+
+static GC
+web_create_gc (Display *dpy, Drawable d, unsigned long mask, XGCValues *xgcv)
+{
+  GC gc = gl_create_gc (dpy, d, mask, xgcv);
+  if (gc && !(mask & GCLineWidth))
+    JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width = 0;
+  return gc;
+}
+
+static int (*gl_draw_lines) (Display *, Drawable, GC, XPoint *, int, int);
+static int (*gl_draw_segments) (Display *, Drawable, GC, XSegment *, int);
+
+static int
+web_draw_lines (Display *dpy, Drawable d, GC gc, XPoint *points, int count,
+                int mode)
+{
+  if (JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width < 1)
+    return gl_draw_lines (dpy, d, gc, points, count, mode);
+  jwxyz_mi_wide_line (dpy, d, gc, points, count, mode);
+  return 0;
+}
+
+static int
+web_draw_segments (Display *dpy, Drawable d, GC gc, XSegment *segs, int count)
+{
+  if (JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width < 1)
+    return gl_draw_segments (dpy, d, gc, segs, count);
+  /* As mi/mipolyseg.c: each segment is a two-point polyline. */
+  for (int i = 0; i < count; i++) {
+    XPoint p[2] = { { segs[i].x1, segs[i].y1 }, { segs[i].x2, segs[i].y2 } };
+    jwxyz_mi_wide_line (dpy, d, gc, p, 2, CoordModeOrigin);
+  }
+  return 0;
+}
+
 void
 jwxyz_web_patch_vtable (Display *dpy)
 {
@@ -278,5 +360,17 @@ jwxyz_web_patch_vtable (Display *dpy)
   if (vtbl->PutImage != web_put_image) {
     gl_put_image = vtbl->PutImage;
     vtbl->PutImage = web_put_image;
+  }
+  if (vtbl->CreateGC != web_create_gc) {
+    gl_create_gc = vtbl->CreateGC;
+    vtbl->CreateGC = web_create_gc;
+  }
+  if (vtbl->DrawLines != web_draw_lines) {
+    gl_draw_lines = vtbl->DrawLines;
+    vtbl->DrawLines = web_draw_lines;
+  }
+  if (vtbl->DrawSegments != web_draw_segments) {
+    gl_draw_segments = vtbl->DrawSegments;
+    vtbl->DrawSegments = web_draw_segments;
   }
 }

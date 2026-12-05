@@ -97,6 +97,7 @@ COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
+  src/miwideline.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -212,6 +213,8 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+CFLAGS_binaryring := -include src/hackfix/pixel-float.h
+CFLAGS_binaryhorizon := -include src/hackfix/pixel-float.h
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
