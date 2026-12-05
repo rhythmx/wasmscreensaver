@@ -40,6 +40,11 @@
 #include "grabclient.h"
 #include "pow2.h"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "stb_image.h"
+
 /* WebGL (GLES 2) framebuffer entry points.  Declared here rather than by
    including GLES2/gl2.h, which clashes with the GLES 1 headers above. */
 #define GL_FRAMEBUFFER         0x8D40
@@ -210,6 +215,18 @@ res_set_user (struct running_hack *rh, const char *key, const char *val)
 {
   if (*key != '-') {
     res_set (rh, key, val);
+    return;
+  }
+
+  /* "--foo" and "-foo" are the same, as with the native hacks. */
+  if (key[1] == '-') key++;
+
+  /* Options handled by the screenhack framework, not the hack. */
+  if (!strcmp (key, "-fps")) {
+    res_set (rh, "doFPS", "True");
+    return;
+  } else if (!strcmp (key, "-no-fps")) {
+    res_set (rh, "doFPS", "False");
     return;
   }
 
@@ -550,11 +567,32 @@ jwxyz_draw_random_image (Display *dpy, Drawable drawable, GC gc,
   return NULL;
 }
 
+/* Decodes images that hacks carry inside themselves (images/gen/*_png.h).
+   Same result as the Android version: a 32-bit RGBA XImage. */
 XImage *
 jwxyz_png_to_ximage (Display *dpy, Visual *visual,
                      const unsigned char *png_data, unsigned long data_size)
 {
-  return NULL;
+  int w = 0, h = 0, n = 0;
+  unsigned char *px = stbi_load_from_memory (png_data, (int) data_size,
+                                             &w, &h, &n, 4);
+  if (!px) {
+    Log ("png decode failed: %s", stbi_failure_reason());
+    return NULL;
+  }
+
+  XImage *img = XCreateImage (dpy, NULL, 32, ZPixmap, 0, NULL,
+                              w, h, 8, w * 4);
+  img->data = (char *) malloc (img->bytes_per_line * h);
+  memcpy (img->data, px, img->bytes_per_line * h);
+  stbi_image_free (px);
+
+  /* WebAssembly is little-endian; bytes are R, G, B, A. */
+  img->byte_order = img->bitmap_bit_order = LSBFirst;
+  img->red_mask   = 0x000000FF;
+  img->green_mask = 0x0000FF00;
+  img->blue_mask  = 0x00FF0000;
+  return img;
 }
 
 char **

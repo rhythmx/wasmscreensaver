@@ -28,7 +28,7 @@ addToLibrary({
     },
   },
 
-  xss_js_create_gl__deps: ['$Browser', '$GL'],
+  xss_js_create_gl__deps: ['$Browser'],
   xss_js_create_gl: () => {
     var canvas = Module['canvas'];
     if (!canvas) return 0;
@@ -165,17 +165,4 @@ addToLibrary({
   },
 
   xss_js_unicode_name: (uc) => 0,
-
-  // WebGL has no logic ops, so X11 GC functions other than GXcopy (GXxor,
-  // GXinvert, ...) are not emulated yet.  None of the first hacks need
-  // them; about a dozen others do.  TODO: emulate the common cases with
-  // blending.
-  glLogicOp: (op) => {
-    if (!XSS.warnedLogicOp) {
-      XSS.warnedLogicOp = true;
-      console.warn('xscreensaver: glLogicOp not supported in WebGL; ' +
-                   'GC function ignored');
-    }
-  },
-  glLogicOp__deps: ['$XSS'],
 });

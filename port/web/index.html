@@ -11,7 +11,9 @@
 </head>
 <body>
 <!-- Config can be inline JSON (as here) or the URL of a JSON file.
-     Add ?hack=NAME to the page URL to run one hack directly. -->
+     Add ?hack=NAME to the page URL to run one hack directly, &seed=N to
+     fix the PRNG, &fps=1 for the frame-rate overlay, and
+     &settings={"-option":"value"} to pass options to that hack. -->
 <div id="saver"></div>
 <script src="xscreensaver.js"></script>
 <script>
@@ -20,6 +22,8 @@
   if (q.get('hack')) config.hack = q.get('hack');
   if (q.get('seed')) config.seed = +q.get('seed');
   if (q.get('fps')) config.fps = true;
+  if (q.get('hack') && q.get('settings'))
+    config.settings = { [q.get('hack')]: JSON.parse(q.get('settings')) };
   window.saver = XScreenSaver.mount('#saver', config);
 </script>
 </body>
