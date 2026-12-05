@@ -49,6 +49,17 @@
  * arcs have no caps or joins.  All arcs go to the X server's code instead
  * (miarc.c), like wide lines.
  *
+ * Logic ops (GC functions other than GXcopy)
+ *
+ * jwxyz-gl.c queues rectangles, with a colour per vertex, and draws them
+ * in one call; gles1-webgl2.c does logic ops in the shader against a copy
+ * of the framebuffer taken before the call.  So overlapping primitives in
+ * one call don't see each other: bouboule's red and blue stars, drawn with
+ * GXor, came out red or blue where X makes them magenta.  Flush the queue
+ * before a rectangle fill that overlaps one already queued, unless the
+ * function is idempotent (GXor, GXand, ...) and the colour is the same:
+ * then drawing twice is drawing once.
+ *
  * XCreateGC
  *
  * jwxyz's default line_width is 1, X's is 0 (thin lines).  The two looked
@@ -319,6 +330,76 @@ jwxyz_mi_fill_spans (Display *dpy, Drawable d, GC gc, unsigned long pixel,
     free (rects);
 }
 
+static void (*gl_fill_rects) (Display *, Drawable, GC, const XRectangle *,
+                              unsigned long, unsigned long);
+
+/* Fills queued since the last flush with a logic op, by bounding box. */
+#define LOGIC_QUEUE 256
+static struct {
+  Drawable d;
+  int function;
+  int n;
+  struct { int x0, y0, x1, y1; unsigned long pixel; } r[LOGIC_QUEUE];
+} logic_queue;
+
+/* Whether f(f(dst, src), src) == f(dst, src) for every bit.  GX function
+   bit ((!src) << 1 | !dst) is the result for that src and dst bit. */
+static Bool
+function_idempotent (int f)
+{
+  for (int s = 0; s < 2; s++)
+    for (int d = 0; d < 2; d++) {
+      int r = (f >> (((1 - s) << 1) | (1 - d))) & 1;
+      if (((f >> (((1 - s) << 1) | (1 - r))) & 1) != r)
+        return False;
+    }
+  return True;
+}
+
+static void
+web_fill_rects (Display *dpy, Drawable d, GC gc, const XRectangle *rects,
+                unsigned long n, unsigned long pixel)
+{
+  int function = gc ? JWXYZ_VTBL(dpy)->gc_gcv (gc)->function : GXcopy;
+  if (function == GXcopy || !n) {
+    logic_queue.n = 0;
+    gl_fill_rects (dpy, d, gc, rects, n, pixel);
+    return;
+  }
+
+  int x0 = rects[0].x, y0 = rects[0].y;
+  int x1 = x0 + rects[0].width, y1 = y0 + rects[0].height;
+  for (unsigned long i = 1; i < n; i++) {
+    const XRectangle *r = &rects[i];
+    if (r->x < x0) x0 = r->x;
+    if (r->y < y0) y0 = r->y;
+    if (r->x + r->width > x1) x1 = r->x + r->width;
+    if (r->y + r->height > y1) y1 = r->y + r->height;
+  }
+
+  Bool flush = (logic_queue.d != d || logic_queue.function != function ||
+                logic_queue.n == LOGIC_QUEUE);
+  Bool idem = function_idempotent (function);
+  for (int i = 0; !flush && i < logic_queue.n; i++) {
+    const typeof (logic_queue.r[0]) *q = &logic_queue.r[i];
+    if (x0 < q->x1 && q->x0 < x1 && y0 < q->y1 && q->y0 < y1 &&
+        !(idem && q->pixel == pixel))
+      flush = True;
+  }
+  if (flush) {
+    jwxyz_gl_flush (dpy);
+    logic_queue.n = 0;
+    logic_queue.d = d;
+    logic_queue.function = function;
+  }
+  logic_queue.r[logic_queue.n].x0 = x0;
+  logic_queue.r[logic_queue.n].y0 = y0;
+  logic_queue.r[logic_queue.n].x1 = x1;
+  logic_queue.r[logic_queue.n].y1 = y1;
+  logic_queue.r[logic_queue.n++].pixel = pixel;
+  gl_fill_rects (dpy, d, gc, rects, n, pixel);
+}
+
 static GC (*gl_create_gc) (Display *, Drawable, unsigned long, XGCValues *);
 
 static GC
@@ -369,6 +450,10 @@ jwxyz_web_patch_vtable (Display *dpy)
     vtbl->PutImage = web_put_image;
   }
   vtbl->draw_arc = jwxyz_mi_arc;
+  if (vtbl->fill_rects != web_fill_rects) {
+    gl_fill_rects = vtbl->fill_rects;
+    vtbl->fill_rects = web_fill_rects;
+  }
   if (vtbl->CreateGC != web_create_gc) {
     gl_create_gc = vtbl->CreateGC;
     vtbl->CreateGC = web_create_gc;

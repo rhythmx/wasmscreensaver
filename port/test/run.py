@@ -161,7 +161,12 @@ def run_native(t, display, image):
             # Xt's shell reads *minWidth/*minHeight (deco has them as its
             # own resources) and, with no base size, XWMGeometry adds the
             # min size to -geometry: deco's window came out 340x220.
-            '-xrm', '*baseWidth: 0', '-xrm', '*baseHeight: 0']
+            '-xrm', '*baseWidth: 0', '-xrm', '*baseHeight: 0',
+            # The shell's 1-pixel border put the window's origin at (1, 1)
+            # on the root, unlike the web (and xscreensaver's own windows);
+            # fluidballs works in root coordinates, so its float physics
+            # rounded differently and drifted apart after ~40 frames.
+            '-xrm', '*borderWidth: 0']
     for k, v in t.get('settings', {}).items():
         if not k.startswith('-'):           # a resource name
             args += ['-xrm', f'*{k}: {v}']
