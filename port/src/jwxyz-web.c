@@ -56,6 +56,10 @@ void glDeleteFramebuffers (GLsizei n, const GLuint *framebuffers);
 void glBindFramebuffer (GLenum target, GLuint framebuffer);
 void glFramebufferTexture2D (GLenum target, GLenum attachment,
                              GLenum textarget, GLuint texture, GLint level);
+#define GL_READ_FRAMEBUFFER    0x8CA8
+#define GL_DRAW_FRAMEBUFFER    0x8CA9
+void glBlitFramebuffer (GLint, GLint, GLint, GLint, GLint, GLint, GLint,
+                        GLint, GLbitfield, GLenum);
 
 #undef countof
 #define countof(x) (sizeof(x)/sizeof(*(x)))
@@ -122,12 +126,14 @@ __wrap_ya_rand_init (unsigned int seed)
   For comparing frames against native builds (test/), time must not depend
   on how fast the machine is.  xss_test_clock(1) puts gettimeofday, time and
   usleep on a virtual clock that starts at XSS_TEST_EPOCH and advances only
-  by the delay each frame asks for (and by any usleep inside a frame), as
-  test/native-hooks.c does on the native side.  The linker routes those
-  calls here with -Wl,--wrap; with the test clock off they pass through.
+  by the delay each frame asks for, or one 60 Hz frame if that is 0 (and by
+  any usleep inside a frame), as test/native-hooks.c does on the native
+  side.  The linker routes those calls here with -Wl,--wrap; with the test
+  clock off they pass through.
  */
 
 #define XSS_TEST_EPOCH 1000000000LL
+#define XSS_TEST_MIN_FRAME_US 16667   /* one frame at 60 Hz */
 
 static Bool test_clock_p = False;
 static long long vclock_us = 0;
@@ -266,8 +272,10 @@ res_parse_default (struct running_hack *rh, const char *line0)
     size_t L = strlen (val);
     while (L > 0 && (val[L-1] == ' ' || val[L-1] == '\t'))
       val[--L] = 0;
-    /* Ignore class-qualified entries like "Foo.bar: x" */
-    if (!strchr (key, '.') && !strchr (key, '*'))
+    /* Keep dotted names: hacks look some up as is, e.g. bsod asks for
+       "macsbug.foreground" from ".macsbug.foreground: Black".  Lookups
+       are by exact name, so wildcards inside a name can't match. */
+    if (!strchr (key, '*'))
       res_set (rh, key, val);
   }
   free (line);
@@ -388,6 +396,36 @@ jwxyz_bind_drawable (Display *dpy, Window w, Drawable d)
   }
 }
 
+/* Scratch texture for copies within one drawable, and an FBO around it.
+   Both are kept between calls; the texture only grows. */
+static void
+copy_scratch (struct running_hack *rh, Drawable src,
+              unsigned width, unsigned height)
+{
+  if (!rh->copy_texture) {
+    glGenTextures (1, &rh->copy_texture);
+    glBindTexture (GL_TEXTURE_2D, rh->copy_texture);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers (1, &rh->copy_fbo);
+  }
+  if (width > rh->copy_texture_w || height > rh->copy_texture_h) {
+    /* jwzgles wants powers of 2. */
+    if (width > rh->copy_texture_w)  rh->copy_texture_w = to_pow2 (width);
+    if (height > rh->copy_texture_h) rh->copy_texture_h = to_pow2 (height);
+    glBindTexture (GL_TEXTURE_2D, rh->copy_texture);
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA,
+                  rh->copy_texture_w, rh->copy_texture_h, 0,
+                  GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, rh->copy_fbo);
+    glFramebufferTexture2D (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                            GL_TEXTURE_2D, rh->copy_texture, 0);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, src->texture ? rh->fb_pixmap : 0);
+  }
+}
+
 void
 jwxyz_gl_copy_area (Display *dpy, Drawable src, Drawable dst, GC gc,
                     int src_x, int src_y,
@@ -416,17 +454,54 @@ jwxyz_gl_copy_area (Display *dpy, Drawable src, Drawable dst, GC gc,
     return;
   }
 
-  /* Same drawable, or source is the default framebuffer: go through a
-     temporary texture. */
-  rh->current_drawable = NULL;
-  bind_drawable_fbo (rh, src);
-  jwxyz_gl_copy_area_read_tex_image (dpy, src->frame.height, src_x, src_y,
-                                     width, height, dst_x, dst_y);
-  bind_drawable_fbo (rh, dst);
-  finish_bind_drawable (dpy, dst);
-  jwxyz_gl_copy_area_write_tex_image (dpy, gc, src_x, src_y,
-                                      jwxyz_drawable_depth (src),
-                                      width, height, dst_x, dst_y);
+  /* Same drawable (or the source is the default framebuffer): go through
+     a scratch texture.  Upstream's jwxyz_gl_copy_area_read_tex_image and
+     write_tex_image reallocate a texture twice per call and draw a quad;
+     hacks like slip do thousands of small self-copies a frame, which then
+     run at a few frames per second.  A plain copy (GXcopy, no clip mask, no
+     alpha: what jwxyz_gl_set_gc leaves with blending off) is two
+     glBlitFramebuffer calls instead, ten times faster. */
+  int sy = src->frame.height - src_y - height;
+  int dy = dst->frame.height - dst_y - height;
+  jwxyz_gl_set_gc (dpy, gc);
+  if (src == dst && src->texture &&
+      (!gc || JWXYZ_VTBL(dpy)->gc_gcv (gc)->function == GXcopy) &&
+      !glIsEnabled (GL_BLEND)) {
+    if (rh->current_drawable != src)
+      bind_drawable_fbo (rh, src);
+    copy_scratch (rh, src, width, height);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, rh->copy_fbo);
+    glBlitFramebuffer (src_x, sy, src_x + width, sy + height,
+                       0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, rh->copy_fbo);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, rh->fb_pixmap);
+    glBlitFramebuffer (0, 0, width, height,
+                       dst_x, dy, dst_x + width, dy + height,
+                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer (GL_FRAMEBUFFER, rh->fb_pixmap);
+    if (rh->current_drawable != dst) {
+      finish_bind_drawable (dpy, dst);
+      rh->current_drawable = dst;
+    }
+    return;
+  }
+
+  if (rh->current_drawable != src)
+    bind_drawable_fbo (rh, src);
+  copy_scratch (rh, src, width, height);
+  glBindTexture (GL_TEXTURE_2D, rh->copy_texture);
+  glCopyTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, src_x, sy, width, height);
+
+  if (src != dst)
+    bind_drawable_fbo (rh, dst);
+  if (src != dst || rh->current_drawable != dst)
+    finish_bind_drawable (dpy, dst);
+  rh->current_drawable = dst;
+
+  jwxyz_gl_draw_image (dpy, gc, GL_TEXTURE_2D,
+                       rh->copy_texture_w, rh->copy_texture_h,
+                       0, 0, jwxyz_drawable_depth (src), width, height,
+                       dst_x, dst_y, False);
   check_gl_error ("jwxyz_gl_copy_area");
 }
 
@@ -890,6 +965,8 @@ xss_start (int w, int h, const char *base, const char *settings,
   }
 
   Assert (wnd == XRootWindow (rh->dpy, 0), "Wrong root window.");
+  if (rh->jwxyz_gl_p)
+    jwxyz_web_patch_vtable (rh->dpy);
 
   if (rh->jwxyz_gl_p)
     rh->copy_gc = XCreateGC (rh->dpy, &rh->frontbuffer, 0, NULL);
@@ -941,7 +1018,11 @@ xss_frame (void)
 
   delay = rh->xsft->draw_cb (rh->dpy, wnd, rh->closure);
   rh->frame_count++;
-  if (test_clock_p) vclock_us += delay;
+  /* A frame that asks for no delay still lasts until the next animation
+     frame in the browser.  Hacks built for mobile (HAVE_MOBILE) return 0
+     and pace themselves by the clock (xanalogtv, apple2, ...); without
+     this their clock would never move. */
+  if (test_clock_p) vclock_us += delay > 0 ? delay : XSS_TEST_MIN_FRAME_US;
 
   if (rh->jwxyz_gl_p)
     jwxyz_gl_flush (rh->dpy);

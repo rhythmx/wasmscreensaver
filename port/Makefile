@@ -90,6 +90,7 @@ CFLAGS := -std=gnu99 -D_GNU_SOURCE -include src/web-prelude.h $(OPT) $(WARN) $(D
 COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
+  src/jwxyz-gl-fixes.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \

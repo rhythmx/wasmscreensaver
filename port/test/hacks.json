@@ -36,7 +36,50 @@
         "grabDesktopImages": "False",
         "chooseRandomImages": "True"
       }
+    },
+    "pedal": {
+      "min_ssim": 0.999
+    },
+    "qix": {
+      "settings": {
+        "transparent": "False"
+      },
+      "min_ssim": 0.85
+    },
+    "speedmine": {
+      "min_ssim": 0.999
+    },
+    "starfish": {
+      "min_ssim": 0.999
+    },
+    "slip": {
+      "settings": {
+        "grabDesktopImages": "False",
+        "chooseRandomImages": "True"
+      },
+      "min_ssim": 0.999
+    },
+    "bsod": {
+      "settings": {
+        "doOnly": "Atari"
+      },
+      "min_ssim": 0.999
+    },
+    "lightning": {
+      "min_ssim": 0.999
+    },
+    "hopalong": {
+      "min_ssim": 0.999
+    },
+    "triangle": {
+      "min_ssim": 0.999
+    },
+    "demon": {
+      "min_ssim": 0.999
+    },
+    "hexadrop": {
+      "min_ssim": 0.999
     }
   },
-  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence."
+  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence. qix: its colors come from hsv_to_rgb(random(), frand(), frand()), whose argument evaluation order differs between gcc (native) and clang (web), so shapes match pixel for pixel but colors don't; transparent is off because native TrueColor can't do it. bsod: MacsBug and other text modes differ by font; Atari has no text."
 }
