@@ -69,11 +69,23 @@ def diff_image(a, b):
 
 # ---------------------------------------------------------------- setup
 
-def load_config():
+IMAGE_SETTINGS = {'grabDesktopImages': 'False', 'chooseRandomImages': 'True'}
+
+
+def load_config(every=False):
+    """Tests from test/hacks.json; with every=True, also every other hack
+    in the web manifest, with default settings (survey mode)."""
     with open(os.path.join(PORT_DIR, 'test', 'hacks.json')) as f:
         cfg = json.load(f)
+    hacks = dict(cfg['hacks'])
+    if every:
+        with open(os.path.join(PORT_DIR, 'web', 'hacks', 'hacks.json')) as f:
+            for h in json.load(f):
+                if h['name'] not in hacks:
+                    hacks[h['name']] = ({'settings': dict(IMAGE_SETTINGS)}
+                                        if h.get('images') else {})
     tests = []
-    for name, opts in cfg['hacks'].items():
+    for name, opts in hacks.items():
         t = dict(cfg['defaults'])
         t.update(opts)
         t['hack'] = name
@@ -152,7 +164,7 @@ def run_native(t, display, image):
         else:
             args += [k] if v is True else [k, str(v)]
     r = subprocess.run(args, env=env, capture_output=True, text=True,
-                       timeout=120)
+                       timeout=60)
     if r.returncode != 0:
         raise RuntimeError(f"native {t['hack']} exited {r.returncode}: "
                            + r.stderr[-2000:])
@@ -171,13 +183,14 @@ def run_wasm(tests, url, image):
                          height=t['height'], frames=t['frames'],
                          settings=settings,
                          image=url + os.path.relpath(image + '.png', PORT_DIR),
-                         out=os.path.join(OUT_DIR, 'wasm', t['hack'])))
+                         out=os.path.join(OUT_DIR, 'wasm', t['hack']),
+                         timeout=45000))
     jobs_file = os.path.join(OUT_DIR, 'jobs.json')
     with open(jobs_file, 'w') as f:
         json.dump(jobs, f)
     r = subprocess.run(['node', os.path.join(PORT_DIR, 'test', 'run-wasm.js'),
                         url + 'test/harness.html', jobs_file],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, timeout=120 + 60 * len(jobs))
     results = {}
     for line in r.stdout.splitlines():
         try:
@@ -233,11 +246,13 @@ def write_report(results):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('hacks', nargs='*')
+    ap.add_argument('--all', action='store_true',
+                    help='also survey every hack not in test/hacks.json')
     ap.add_argument('--no-build', action='store_true',
                     help='skip rebuilding the native hacks')
     args = ap.parse_args()
 
-    tests = [t for t in load_config() if not args.hacks or t['hack'] in args.hacks]
+    tests = [t for t in load_config(args.all) if not args.hacks or t['hack'] in args.hacks]
     if not tests:
         sys.exit('no such hack in test/hacks.json')
 

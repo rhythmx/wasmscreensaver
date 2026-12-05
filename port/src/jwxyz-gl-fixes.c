@@ -31,7 +31,7 @@
  * mixed signed/unsigned arithmetic.  Images placed partly or wholly above
  * the top edge come out as vertical streaks down the drawable (bsod's
  * MacsBug mode draws glyphs at negative y).  Clip the left and top edges
- * first, as X does.
+ * first, as X does (for 1bpp images, in whole bytes only).
  */
 
 #include <stdlib.h>
@@ -249,10 +249,14 @@ web_put_image (Display *dpy, Drawable d, GC gc, XImage *image,
                unsigned int w, unsigned int h)
 {
   if (dest_x < 0) {
-    if (w <= (unsigned) -dest_x) return 0;
-    src_x -= dest_x;
-    w += dest_x;
-    dest_x = 0;
+    /* 1bpp images can only start on a byte boundary in jwxyz-gl.c, so clip
+       whole bytes and leave the rest (under 8 pixels) to it, as before. */
+    int clip = -dest_x;
+    if (w <= (unsigned) clip) return 0;
+    if (image->bits_per_pixel == 1) clip &= ~7;
+    src_x += clip;
+    w -= clip;
+    dest_x += clip;
   }
   if (dest_y < 0) {
     if (h <= (unsigned) -dest_y) return 0;

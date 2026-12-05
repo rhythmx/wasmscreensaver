@@ -209,6 +209,10 @@ LDFLAGS := $(LDOPT) \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
 
+# Per-hack workarounds for upstream bugs that only bite in wasm, forced in
+# with -include so upstream stays untouched.  See src/hackfix/.
+CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
 define hack_rule
@@ -217,7 +221,7 @@ $(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
   $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
 $(foreach s,$(2) $(EXTRA_SRC_$(1)),
 $(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
-	$$(CC) $$(CFLAGS) $(3) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $(3) $$(CFLAGS_$(1)) -c $$< -o $$@
 )
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) -DXSS_HACK=$(1) -c $$< -o $$@
