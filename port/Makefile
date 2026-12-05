@@ -99,6 +99,7 @@ COMMON_SRC := \
   src/jwxyz-gl-fixes.c \
   src/miwideline.c \
   src/miarc.c \
+  src/stable-qsort.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -203,7 +204,7 @@ LDFLAGS := $(LDOPT) \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
   -sGLOBAL_BASE=$(GLOBAL_BASE) -Wl,--no-stack-first -sSTACK_SIZE=$(STACK_SIZE) \
-  -Wl,--wrap=ya_rand_init \
+  -Wl,--wrap=ya_rand_init -Wl,--wrap=qsort \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
