@@ -29,12 +29,16 @@ addToLibrary({
   },
 
   xss_js_create_gl__deps: ['$Browser'],
-  xss_js_create_gl: () => {
+  // alpha: GL hacks get an alpha channel, as native GLX visuals have:
+  // glplanet's day/night terminator and mirrorblob blend with
+  // GL_DST_ALPHA.  jwxyz_web_opaque_alpha() makes each frame opaque
+  // again before the page sees it.  X11 hacks stay RGB.
+  xss_js_create_gl: (alpha) => {
     var canvas = Module['canvas'];
     if (!canvas) return 0;
     var ctx = Browser.createContext(canvas, /*useWebGL*/ true,
                                     /*setInModule*/ true, {
-      alpha: false,
+      alpha: !!alpha,
       antialias: false,
       depth: true,
       stencil: false,
@@ -85,7 +89,10 @@ addToLibrary({
     else if (/^(helvetica|arial)$/i.test(family)) family = 'sans-serif';
     else if (/^times$/i.test(family)) family = 'serif';
 
-    var px = Math.max(1, Math.round(size));
+    // `size` is in points (jwxyz parses "sans-serif 24" and XLFD point
+    // sizes as points).  Native X11 (Xft) draws them at 96 DPI, as CSS
+    // does: 24 pt is 32 pixels.
+    var px = Math.max(1, Math.round(size * 96 / 72));
     var generic = /^(serif|sans-serif|monospace|cursive|fantasy)$/.test(family);
     var css = (italic ? 'italic ' : '') + (bold ? 'bold ' : '') + px + 'px ' +
               (generic ? family : '"' + family + '", ' +

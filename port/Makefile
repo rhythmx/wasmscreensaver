@@ -140,7 +140,7 @@ GL_COMMON_SRC := \
   $(UP)/hacks/glx/grab-ximage.c \
   $(UP)/hacks/glx/rotator.c \
   $(UP)/hacks/glx/sphere.c \
-  $(UP)/hacks/glx/texfont.c \
+  src/texfont.c \
   $(UP)/hacks/glx/trackball.c \
   $(UP)/hacks/glx/tube.c
 

@@ -65,7 +65,8 @@ void glBlitFramebuffer (GLint, GLint, GLint, GLint, GLint, GLint, GLint,
 #define countof(x) (sizeof(x)/sizeof(*(x)))
 
 /* Implemented in library_xss.js */
-extern int  xss_js_create_gl (void);
+extern int  xss_js_create_gl (int alpha);
+extern void gles1_opaque_alpha (void);   /* gles1-webgl2.c */
 extern void xss_js_log (int error_p, const char *msg);
 extern void xss_js_fatal (const char *msg);
 extern int  xss_js_load_font (int traits, int mask, const char *name,
@@ -972,7 +973,7 @@ xss_start (int w, int h, const char *base, const char *settings,
      CPU-side Xlib for the occasional XImage/Pixmap they use. */
   rh->jwxyz_gl_p = rh->xsft->visual == DEFAULT_VISUAL;
 
-  rh->gl_ctx = xss_js_create_gl ();
+  rh->gl_ctx = xss_js_create_gl (!rh->jwxyz_gl_p);
   if (! rh->gl_ctx) {
     xss_js_fatal ("WebGL is not available");
     jmp_armed = False;
@@ -1070,6 +1071,9 @@ xss_frame (void)
   if (rh->jwxyz_gl_p && rh->frontbuffer_p)
     jwxyz_gl_copy_area (rh->dpy, wnd, &rh->frontbuffer, rh->copy_gc,
                         0, 0, wnd->frame.width, wnd->frame.height, 0, 0);
+
+  if (! rh->jwxyz_gl_p)
+    gles1_opaque_alpha ();   /* see xss_js_create_gl */
 
   jmp_armed = False;
   return (double) delay;

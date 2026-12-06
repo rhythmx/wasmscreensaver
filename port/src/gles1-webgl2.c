@@ -2377,6 +2377,31 @@ draw_wide_lines (GLenum mode, const unsigned *vi, GLsizei n)
   free (src);
 }
 
+/* GL hacks draw into a canvas with alpha (see xss_js_create_gl in
+   library_xss.js), which the page would composite with: jwxyz-web.c calls
+   this at the end of each frame to set it to 1, so the canvas shows what
+   a native window, which has no transparency, would.  Called from outside
+   jwzgles, so through our own entry points. */
+void
+gles1_opaque_alpha (void)
+{
+  GLboolean mask[4], scissor = glIsEnabled (GL_SCISSOR_TEST);
+  GLfloat clear[4];
+  GLint fb = 0;
+  glGetBooleanv (GL_COLOR_WRITEMASK, mask);
+  glGetFloatv (GL_COLOR_CLEAR_VALUE, clear);
+  glGetIntegerv (GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+  if (fb) glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+  if (scissor) glDisable (GL_SCISSOR_TEST);
+  glColorMask (0, 0, 0, 1);
+  glClearColor (0, 0, 0, 1);
+  glClear (GL_COLOR_BUFFER_BIT);
+  glColorMask (mask[0], mask[1], mask[2], mask[3]);
+  glClearColor (clear[0], clear[1], clear[2], clear[3]);
+  if (scissor) glEnable (GL_SCISSOR_TEST);
+  if (fb) glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fb);
+}
+
 void
 WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
 {
