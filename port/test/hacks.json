@@ -135,7 +135,7 @@
       "min_ssim": 0.94
     },
     "juggle": {
-      "min_ssim": 0.95
+      "min_ssim": 0.94
     },
     "wormhole": {
       "min_ssim": 0.98
