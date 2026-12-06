@@ -406,8 +406,9 @@
     async _init() {
       const c = this.config;
       this.manifest = await loadManifest(this.base);
+      if (c.hack) c.hack = this.resolve(c.hack) || c.hack;
       const pool = c.hacks || (c.hack ? [c.hack] : this.manifest.map((h) => h.name));
-      this.pool = pool.slice();
+      this.pool = pool.map((n) => this.resolve(n) || n);
       if (c.selector) return this.showPicker();
       if (c.hack) return this.load(c.hack);
       return this.next();
@@ -435,10 +436,30 @@
     }
 
     /* Stops whatever is running and starts the named hack. */
+    /* Finds a hack by name or title, ignoring case and punctuation, so
+       "rd-bomb", "RD-Bomb" and "rdbomb" all work.  Returns the manifest
+       name, or null. */
+    resolve(name) {
+      if (!name) return null;
+      const m = this.manifest || [];
+      if (m.some((h) => h.name === name)) return name;
+      const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const n = norm(name);
+      const hit = m.find((h) => norm(h.name) === n || norm(h.title) === n);
+      return hit ? hit.name : null;
+    }
+
     async load(name) {
       const gen = ++this.generation;
       this._teardown();
       this._clearOverlays();
+
+      const found = this.resolve(name);
+      if (this.manifest && !found) {
+        this.showPicker();
+        return this._message('No screen saver called "' + name + '"');
+      }
+      name = found || name;
 
       const info = (this.manifest || []).find((h) => h.name === name) || {};
       if (info.images) {

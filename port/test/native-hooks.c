@@ -9,7 +9,8 @@
      usleep, screenhack_usleep
                       run on a virtual clock that starts at a fixed epoch
                       and only advances when the hack sleeps.  Each frame
-                      therefore takes exactly the delay the hack asked for.
+                      therefore takes exactly the delay the hack asked for
+                      (one 60 Hz frame if that is 0, as in the browser).
      load_image_async, load_image_async_simple
                       draw $XSS_IMAGE (a binary PPM) synchronously, the
                       way the web port's image provider does, instead of
@@ -257,6 +258,8 @@ static unsigned long
 counting_draw (Display *dpy, Window window, void *closure)
 {
   unsigned long delay = real_draw (dpy, window, closure);
+  /* As in jwxyz-web.c: a frame takes at least one 60 Hz frame. */
+  if (delay == 0) vclock_us += 16667;
   frame++;
   if (frame < (int) sizeof(frames) && frames[frame])
     write_frame (dpy, window, frame);

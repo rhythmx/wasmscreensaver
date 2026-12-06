@@ -18,19 +18,22 @@ OBJ     ?= build/obj
 CC      := emcc
 AR      := emar
 
-HACKS_X11 := substrate rdbomb xmatrix decayscreen
-HACKS_GL  := gears glslideshow
-HACKS     := $(HACKS_X11) $(HACKS_GL)
+# The hack list and each hack's extra sources come from upstream's
+# Makefile.in link rules (tools/gen-hacklist.py), minus tools/skip-hacks.txt.
+# `make HACKS="a b"` builds a subset.
+HACKLIST := build/hacklist.mk
+-include $(HACKLIST)
+HACKS     ?= $(HACKS_X11) $(HACKS_GL)
 
-# Hacks built from more than one source file (see hacks/Makefile.in and
-# hacks/glx/Makefile.in for the native equivalents).
-EXTRA_SRC_gears := $(UP)/hacks/glx/normals.c $(UP)/hacks/glx/involute.c
 
 # Bundled images: hacks include "images/gen/NAME_png.h", generated from
 # hacks/images/NAME.png by upstream's bin2c.  We generate them under build/.
 GEN     := build/gen
-IMAGES  := $(wildcard $(UP)/hacks/images/*.png)
-GEN_HDRS := $(patsubst $(UP)/hacks/images/%.png,$(GEN)/images/gen/%_png.h,$(IMAGES))
+# Some live in subdirectories (images/bubbles/...), but all go to gen/.
+# GL hacks include "../images/gen/...", hence -I$(GEN)/glx.
+IMAGES  := $(shell find $(UP)/hacks/images -name '*.png')
+GEN_HDRS := $(foreach p,$(IMAGES),$(GEN)/images/gen/$(notdir $(p:.png=))_png.h) \
+            $(GEN)/m6502.h $(GEN)/molecules.h
 
 DEBUG   ?= 0
 ifeq ($(DEBUG),1)
@@ -44,6 +47,10 @@ endif
 # We present ourselves to upstream as a mobile (Android-like) jwxyz target:
 # the shared code then takes the same paths it does on Android, and
 # port/src/jwxyz-web.c stands in for jwxyz/jwxyz-android.c.
+# HAVE_GLSL and HAVE_GLES3, as on Android: the context is WebGL 2 (GLES 3),
+# so the hacks with their own GLSL shaders (klein, hypertorus, romanboy,
+# hopffibration, ... via glsl-utils.c) use them, next to our GLES 1
+# emulation; texfont.c uses shaders only in hacks that set prefersGLSL.
 DEFS := \
   -DSTANDALONE=1 \
   -DJWXYZ_GL=1 \
@@ -52,6 +59,8 @@ DEFS := \
   -DHAVE_ANDROID=1 \
   -DHAVE_WEB=1 \
   -DHAVE_GL=1 \
+  -DHAVE_GLES3=1 \
+  -DHAVE_GLSL=1 \
   -DHAVE_GLBINDTEXTURE=1 \
   -DHAVE_INTTYPES_H=1 \
   -DHAVE_JWXYZ=1 \
@@ -65,6 +74,7 @@ INCS := \
   -Isrc \
   -Ithird_party \
   -I$(GEN) \
+  -I$(GEN)/glx \
   -I$(UP) \
   -I$(UP)/utils \
   -I$(UP)/jwxyz \
@@ -86,6 +96,7 @@ CFLAGS := -std=gnu99 -D_GNU_SOURCE -include src/web-prelude.h $(OPT) $(WARN) $(D
 COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
+  src/jwxyz-gl-fixes.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -107,6 +118,7 @@ COMMON_SRC := \
   $(UP)/utils/resources.c \
   $(UP)/utils/spline.c \
   $(UP)/utils/textclient-mobile.c \
+  $(UP)/utils/thread_util.c \
   $(UP)/utils/usleep.c \
   $(UP)/utils/utf8wc.c \
   $(UP)/utils/xft.c \
@@ -120,6 +132,8 @@ COMMON_SRC := \
 GL_COMMON_SRC := \
   $(UP)/hacks/glx/fps-gl.c \
   $(UP)/hacks/glx/gllist.c \
+  $(UP)/hacks/glx/glsl-utils.c \
+  $(UP)/hacks/glx/triangle.c \
   $(UP)/hacks/glx/gltrackball.c \
   $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
@@ -134,7 +148,7 @@ objname = $(OBJ)/$(1)/$(subst /,_,$(subst $(UP)/,,$(2:.c=.o)))
 LIB_OBJS := $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(call objname,lib,$(s)))
 
 define compile_rule
-$(call objname,lib,$(1)): $(1) $(wildcard src/*.h) | $(OBJ)/lib
+$(call objname,lib,$(1)): $(1) $(wildcard src/*.h) Makefile | $(OBJ)/lib
 	$$(CC) $$(CFLAGS) -DUSE_GL -c $$< -o $$@
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
@@ -152,11 +166,28 @@ WRAPPED_GL := glEnable glDisable glIsEnabled glDrawArrays glDrawElements \
   glTexImage2D glTexSubImage2D glCopyTexImage2D glCopyTexSubImage2D \
   glTexParameteri glTexParameterf glTexParameteriv glTexParameterfv \
   glBindTexture glActiveTexture glDeleteTextures glHint glBindBuffer \
-  glUseProgram glLineWidth glPixelStorei
+  glUseProgram glBindVertexArray glBlitFramebuffer glLineWidth glPixelStorei
 
 comma := ,
 empty :=
 space := $(empty) $(empty)
+
+# Keep every address (static data, stack, heap) at or above 64 KiB.
+# jwzgles.c tells a client-memory array pointer from a VBO offset by
+# magnitude: values below 0xFFFF are taken to be buffer offsets, and
+# glEndList's optimize_arrays()/copy_array_data() abort with "buffer data
+# not a pointer".  On a real OS page 0 is unmapped so this holds, but
+# wasm's linear memory starts at 0 and Emscripten puts static data at
+# 1024 by default -- right where gllist.c models (bouncingcow, floppy, ...)
+# land.  With GLOBAL_BASE at 64 KiB and the stack after the data (wasm-ld
+# would otherwise put the stack first in -O0 builds, growing down to 0),
+# nothing valid is ever below 0x10000.
+GLOBAL_BASE := 65536
+
+# Emscripten's default 64 KiB stack is far below the 8 MB native hacks
+# assume; wasm has no guard page, so an overflow silently tramples static
+# data (worldpieces' country triangulation did, crashing the renderer).
+STACK_SIZE := 1MB
 
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
@@ -169,13 +200,18 @@ LDFLAGS := $(LDOPT) \
   -sMIN_WEBGL_VERSION=2 \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
+  -sGLOBAL_BASE=$(GLOBAL_BASE) -Wl,--no-stack-first -sSTACK_SIZE=$(STACK_SIZE) \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
-  -Wl,--wrap=screenhack_usleep \
+  -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
+
+# Per-hack workarounds for upstream bugs that only bite in wasm, forced in
+# with -include so upstream stays untouched.  See src/hackfix/.
+CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
@@ -185,7 +221,7 @@ $(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
   $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
 $(foreach s,$(2) $(EXTRA_SRC_$(1)),
 $(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
-	$$(CC) $$(CFLAGS) $(3) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $(3) $$(CFLAGS_$(1)) -c $$< -o $$@
 )
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) -DXSS_HACK=$(1) -c $$< -o $$@
@@ -195,9 +231,27 @@ endef
 $(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,)))
 $(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL)))
 
-$(GEN)/images/gen/%_png.h: $(UP)/hacks/images/%.png
+$(HACKLIST): tools/gen-hacklist.py tools/skip-hacks.txt Makefile \
+             $(UP)/hacks/Makefile.in $(UP)/hacks/glx/Makefile.in
 	@mkdir -p $(dir $@)
-	$(UP)/utils/bin2c $< $@
+	python3 tools/gen-hacklist.py --up $(UP) \
+	  --common "$(COMMON_SRC) $(GL_COMMON_SRC)" \
+	  --skip tools/skip-hacks.txt -o $@
+
+define png_rule
+$(GEN)/images/gen/$(notdir $(1:.png=))_png.h: $(1)
+	@mkdir -p $$(dir $$@) $(GEN)/glx
+	$(UP)/utils/bin2c $$< $$@
+endef
+$(foreach p,$(IMAGES),$(eval $(call png_rule,$(p))))
+
+# Text assets that upstream turns into headers with shell scripts.
+$(GEN)/m6502.h: $(wildcard $(UP)/hacks/images/m6502/*.asm)
+	@mkdir -p $(dir $@)
+	UTILS_SRC=$(abspath $(UP)/utils) sh $(UP)/hacks/m6502.sh $(abspath $@) $^
+$(GEN)/molecules.h: $(wildcard $(UP)/hacks/images/molecules/*.pdb)
+	@mkdir -p $(dir $@)
+	UTILS_SRC=$(abspath $(UP)/utils) sh $(UP)/hacks/glx/molecules.sh $(abspath $@) $^
 
 all: $(HACKS) $(OUT)/hacks.json
 

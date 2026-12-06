@@ -1,0 +1,4 @@
+# Hacks not built for the web, one per line, with the reason.
+extrusion       # needs the GLE extrusion library
+mapscroller     # downloads map tiles over HTTP with its own Xt event loop
+glitchpeg       # corrupts a JPEG file's raw bytes, named by popen("xscreensaver-getimage-file"); the page's image provider has only decoded pixels (upstream leaves it out on iOS/Android too)

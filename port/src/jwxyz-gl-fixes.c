@@ -1,0 +1,282 @@
+/* Fixes to upstream's jwxyz-gl.c, which is used read-only.
+ *
+ * Xlib calls like XFillPolygon and XPutImage are macros that call through
+ * the display's vtable (JWXYZ_VTBL), so jwxyz_web_patch_vtable() points a
+ * few entries here; these do their part and hand the rest to jwxyz-gl.c.
+ *
+ * XFillPolygon
+ *
+ * jwxyz-gl.c fills Convex polygons as triangle fans, has a partial ear
+ * clipper for Nonconvex ones (it drops the last point and ignores
+ * CoordModePrevious), and asserts on Complex ones ("(TODO) Unimplemented
+ * shape"); Android has the same gap.  Here every shape is scan converted
+ * as the X server does (mi/mipolygen.c, miFillGeneralPoly; miFillConvexPoly
+ * gives the same pixels for convex shapes): for each scanline y,
+ * every non-horizontal edge whose half-open y range [ymin, ymax) holds y
+ * crosses it at x = ceil(exact intersection); spans run from one crossing
+ * up to, not including, the next, chosen by the GC's fill rule (EvenOddRule
+ * or WindingRule).  So a pixel is filled when its sample point (x, y) is
+ * inside the polygon, with left and top edges inside and right and bottom
+ * edges outside.  This matches Xvfb pixel for pixel on random
+ * self-intersecting polygons; GL's triangle fans sample pixel centers half
+ * a pixel away and miss or add pixels along every edge, which made
+ * triangle, demon and erase.c's wipes visibly differ from native.  The spans go out as rectangles through the
+ * vtable's fill_rects, the same queued path XFillRectangles takes, so GC
+ * function, clip mask and color handling are shared with everything else.
+ * Identical rows of spans are merged into taller rectangles.
+ *
+ * XPutImage
+ *
+ * jwxyz-gl.c clips the destination only on the right and bottom, with
+ * mixed signed/unsigned arithmetic.  Images placed partly or wholly above
+ * the top edge come out as vertical streaks down the drawable (bsod's
+ * MacsBug mode draws glyphs at negative y).  Clip the left and top edges
+ * first, as X does (for 1bpp images, in whole bytes only).
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "jwxyzI.h"
+#include "jwzglesI.h"
+#include "jwxyz-web.h"
+
+typedef struct {
+  int ymin, ymax;        /* scanlines ymin <= y < ymax */
+  int x0, y0;            /* top end point */
+  int64_t dx;            /* bottom.x - top.x */
+  int dy;                /* bottom.y - top.y, > 0 */
+  int dir;               /* +1 if the edge runs downward, -1 upward */
+  int x;                 /* crossing on the current scanline */
+} edge;
+
+static int
+cmp_edge_ymin (const void *a, const void *b)
+{
+  const edge *ea = a, *eb = b;
+  return ea->ymin - eb->ymin;
+}
+
+/* ceil (a / b) for b > 0. */
+static int64_t
+ceil_div (int64_t a, int64_t b)
+{
+  return a >= 0 ? (a + b - 1) / b : -((-a) / b);
+}
+
+static void
+flush_rows (Display *dpy, Drawable d, GC gc, XRectangle **rects,
+            size_t *nrects, size_t *cap, const int *xs, int nxs,
+            int y0, int h, int width)
+{
+  for (int i = 0; i + 1 < nxs; i += 2) {
+    int x1 = xs[i], x2 = xs[i + 1];
+    if (x1 < 0) x1 = 0;
+    if (x2 > width) x2 = width;
+    if (x2 <= x1) continue;
+    if (*nrects == *cap) {
+      *cap = *cap ? *cap * 2 : 64;
+      *rects = realloc (*rects, *cap * sizeof(**rects));
+    }
+    XRectangle *r = &(*rects)[(*nrects)++];
+    r->x = x1;
+    r->y = y0;
+    r->width = x2 - x1;
+    r->height = h;
+  }
+}
+
+static int
+web_fill_polygon (Display *dpy, Drawable d, GC gc,
+                  XPoint *points, int npoints, int shape, int mode)
+{
+  if (npoints < 3)
+    return 0;
+
+  XGCValues *gcv = JWXYZ_VTBL(dpy)->gc_gcv (gc);
+  Bool winding_p = gcv->fill_rule == WindingRule;
+  const XRectangle *frame = jwxyz_frame (d);
+  int width = frame->width, height = frame->height;
+
+  /* Absolute coordinates; ints, so CoordModePrevious can't wrap. */
+  int *px = malloc (2 * npoints * sizeof(int));
+  edge *edges = malloc (npoints * sizeof(edge));
+  edge **active = malloc (npoints * sizeof(edge *));
+  int *xs = malloc (2 * npoints * sizeof(int));     /* this row's spans */
+  int *pxs = malloc (2 * npoints * sizeof(int));    /* pending row's */
+  XRectangle *rects = NULL;
+  size_t nrects = 0, rcap = 0;
+  if (!px || !edges || !active || !xs || !pxs)
+    goto DONE;
+
+  int ax = 0, ay = 0;
+  for (int i = 0; i < npoints; i++) {
+    if (mode == CoordModePrevious && i) {
+      ax += points[i].x;
+      ay += points[i].y;
+    } else {
+      ax = points[i].x;
+      ay = points[i].y;
+    }
+    px[2 * i] = ax;
+    px[2 * i + 1] = ay;
+  }
+
+  /* The polygon is closed implicitly: the last point joins the first. */
+  int nedges = 0;
+  int ylo = height, yhi = 0;
+  for (int i = 0; i < npoints; i++) {
+    int j = (i + 1) % npoints;
+    int xa = px[2 * i], ya = px[2 * i + 1];
+    int xb = px[2 * j], yb = px[2 * j + 1];
+    if (ya == yb)
+      continue;          /* horizontal edges cross no scanline */
+    edge *e = &edges[nedges++];
+    if (ya < yb) {
+      e->x0 = xa; e->y0 = ya; e->dx = xb - xa; e->dy = yb - ya;
+      e->dir = 1;
+    } else {
+      e->x0 = xb; e->y0 = yb; e->dx = xa - xb; e->dy = ya - yb;
+      e->dir = -1;
+    }
+    e->ymin = e->y0;
+    e->ymax = e->y0 + e->dy;
+    if (e->ymin < ylo) ylo = e->ymin;
+    if (e->ymax > yhi) yhi = e->ymax;
+  }
+  if (ylo < 0) ylo = 0;
+  if (yhi > height) yhi = height;
+  if (!nedges || ylo >= yhi)
+    goto DONE;
+
+  qsort (edges, nedges, sizeof(*edges), cmp_edge_ymin);
+
+  int next = 0, nactive = 0;
+  int npxs = -1, prow = 0, prows = 0;   /* pending run of equal rows */
+
+  for (int y = ylo; y < yhi; y++) {
+    /* Drop finished edges, add starting ones. */
+    int k = 0;
+    for (int i = 0; i < nactive; i++)
+      if (active[i]->ymax > y)
+        active[k++] = active[i];
+    nactive = k;
+    while (next < nedges && edges[next].ymin <= y) {
+      if (edges[next].ymax > y)
+        active[nactive++] = &edges[next];
+      next++;
+    }
+
+    /* Crossings, sorted by x (insertion sort: nearly sorted row to row). */
+    for (int i = 0; i < nactive; i++) {
+      edge *e = active[i];
+      e->x = e->x0 + (int) ceil_div ((int64_t) (y - e->y0) * e->dx, e->dy);
+      for (int j = i; j > 0 && active[j - 1]->x > e->x; j--) {
+        active[j] = active[j - 1];
+        active[j - 1] = e;
+      }
+    }
+
+    /* Spans by fill rule. */
+    int nxs = 0;
+    if (winding_p) {
+      int w = 0;
+      for (int i = 0; i < nactive; i++) {
+        int was = w;
+        w += active[i]->dir;
+        if (!was && w)
+          xs[nxs++] = active[i]->x;
+        else if (was && !w)
+          xs[nxs++] = active[i]->x;
+      }
+    } else {
+      for (int i = 0; i < nactive; i++)
+        xs[nxs++] = active[i]->x;
+    }
+    nxs &= ~1;
+
+    /* Merge zero-width-separated spans so equal rows compare equal. */
+    {
+      int m = 0;
+      for (int i = 0; i < nxs; i += 2) {
+        if (xs[i] >= xs[i + 1]) continue;
+        if (m && xs[m - 1] == xs[i]) {
+          xs[m - 1] = xs[i + 1];
+        } else {
+          xs[m++] = xs[i];
+          xs[m++] = xs[i + 1];
+        }
+      }
+      nxs = m;
+    }
+
+    if (npxs == nxs && !memcmp (xs, pxs, nxs * sizeof(int))) {
+      prows++;
+    } else {
+      if (npxs > 0)
+        flush_rows (dpy, d, gc, &rects, &nrects, &rcap, pxs, npxs,
+                    prow, prows, width);
+      int *t = pxs; pxs = xs; xs = t;
+      npxs = nxs;
+      prow = y;
+      prows = 1;
+    }
+  }
+  if (npxs > 0)
+    flush_rows (dpy, d, gc, &rects, &nrects, &rcap, pxs, npxs,
+                prow, prows, width);
+
+  if (nrects)
+    JWXYZ_VTBL(dpy)->fill_rects (dpy, d, gc, rects, nrects, gcv->foreground);
+
+ DONE:
+  free (rects);
+  free (pxs);
+  free (xs);
+  free (active);
+  free (edges);
+  free (px);
+  return 0;
+}
+
+static int (*gl_put_image) (Display *, Drawable, GC, XImage *,
+                            int, int, int, int, unsigned int, unsigned int);
+
+static int
+web_put_image (Display *dpy, Drawable d, GC gc, XImage *image,
+               int src_x, int src_y, int dest_x, int dest_y,
+               unsigned int w, unsigned int h)
+{
+  if (dest_x < 0) {
+    /* 1bpp images can only start on a byte boundary in jwxyz-gl.c, so clip
+       whole bytes and leave the rest (under 8 pixels) to it, as before. */
+    int clip = -dest_x;
+    if (w <= (unsigned) clip) return 0;
+    if (image->bits_per_pixel == 1) clip &= ~7;
+    src_x += clip;
+    w -= clip;
+    dest_x += clip;
+  }
+  if (dest_y < 0) {
+    if (h <= (unsigned) -dest_y) return 0;
+    src_y -= dest_y;
+    h += dest_y;
+    dest_y = 0;
+  }
+  return gl_put_image (dpy, d, gc, image, src_x, src_y, dest_x, dest_y, w, h);
+}
+
+void
+jwxyz_web_patch_vtable (Display *dpy)
+{
+  /* The vtable is upstream's `const struct jwxyz_vtbl gl_vtbl`, shared by
+     every display and compared by address in jwxyz-gl.c, so patch the
+     entries in place (WebAssembly memory has no read-only pages). */
+  struct jwxyz_vtbl *vtbl = JWXYZ_VTBL(dpy);
+  vtbl->FillPolygon = web_fill_polygon;
+  if (vtbl->PutImage != web_put_image) {
+    gl_put_image = vtbl->PutImage;
+    vtbl->PutImage = web_put_image;
+  }
+}

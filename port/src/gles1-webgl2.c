@@ -75,6 +75,7 @@
 #define GL_MULTISAMPLE             0x809D
 #define GL_SAMPLE_ALPHA_TO_ONE     0x809F
 #define GL_COLOR_LOGIC_OP          0x0BF2
+#define GL_COPY                    0x1503
 #define GL_POINT_SPRITE_OES        0x8861
 #define GL_TEXTURE_GEN_S           0x0C60
 #define GL_TEXTURE_GEN_T           0x0C61
@@ -174,6 +175,9 @@ void REAL(glDeleteTextures) (GLsizei, const GLuint *);
 void REAL(glHint) (GLenum, GLenum);
 void REAL(glBindBuffer) (GLenum, GLuint);
 void REAL(glUseProgram) (GLuint);
+void REAL(glBindVertexArray) (GLuint);
+void REAL(glBlitFramebuffer) (GLint, GLint, GLint, GLint, GLint, GLint,
+                              GLint, GLint, GLbitfield, GLenum);
 const GLubyte *REAL(glGetString) (GLenum);
 void REAL(glLineWidth) (GLfloat);
 void REAL(glPixelStorei) (GLenum, GLint);
@@ -259,12 +263,17 @@ static struct {
   GLboolean clip_on[MAX_CLIP];
   GLfloat clip_eq[MAX_CLIP][4];  /* eye space */
   GLfloat point_size;
+  GLboolean logic_on;
+  GLenum logic_op;
 
   tex_unit units[MAX_UNITS];
   tex_info *textures;
   int ntextures, textures_size;
 
-  GLuint array_buffer, element_buffer;  /* bindings in the default VAO */
+  GLuint array_buffer;        /* the app's GL_ARRAY_BUFFER binding */
+  GLuint element_buffer;      /* GL_ELEMENT_ARRAY_BUFFER of the app's VAO */
+  GLuint vao0_element_buffer; /* ... of the default VAO */
+  GLuint user_vao;            /* VAO bound by the app (0 = default) */
   GLuint user_program;        /* program bound by the app via glUseProgram */
   GLuint current_program;     /* what WebGL actually has bound */
 
@@ -329,6 +338,7 @@ ff_init (void)
   S.fog_end = 1;
   S.alpha_func = GL_ALWAYS;
   S.point_size = 1;
+  S.logic_op = GL_COPY;
 }
 
 static void
@@ -756,8 +766,10 @@ void glTexEnviv (GLenum t, GLenum pname, const GLint *v)
   glTexEnvfv (t, pname, p);
 }
 
-/* No logic ops in WebGL.  GXxor/GXinvert drawing is not emulated. */
-void glLogicOp (GLenum op) { (void) op; }
+/* WebGL has no logic ops: the fragment shader does them, on a copy of
+   the framebuffer (see setup_logic_op).  jwxyz-gl.c uses them for GC
+   functions (GXxor, ...); quasicrystal for its contrast pass. */
+void glLogicOp (GLenum op) { ff_init(); S.logic_op = op; }
 
 void glColor4x (GLfixed r, GLfixed g, GLfixed b, GLfixed a)
 { glColor4f (r/65536.0f, g/65536.0f, b/65536.0f, a/65536.0f); }
@@ -782,7 +794,13 @@ ff_cap (GLenum cap)
   case GL_RESCALE_NORMAL: return &S.normalize;
   case GL_FOG:            return &S.fog;
   case GL_ALPHA_TEST:     return &S.alpha_test;
+  /* jwzgles.c implements 1D textures as 2D ones (it binds and uploads
+     them as GL_TEXTURE_2D) but passes glEnable/glDisable(GL_TEXTURE_1D)
+     through; so must we, or glDisable(GL_TEXTURE_1D) leaves texturing on
+     (quasicrystal). */
+  case GL_TEXTURE_1D:
   case GL_TEXTURE_2D:     return &S.units[S.active].tex2d;
+  case GL_COLOR_LOGIC_OP: return &S.logic_on;
   default: return NULL;
   }
 }
@@ -793,9 +811,9 @@ ignored_cap (GLenum cap)
 {
   switch (cap) {
   case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_POLYGON_SMOOTH:
-  case GL_MULTISAMPLE: case GL_SAMPLE_ALPHA_TO_ONE: case GL_COLOR_LOGIC_OP:
+  case GL_MULTISAMPLE: case GL_SAMPLE_ALPHA_TO_ONE:
   case GL_POINT_SPRITE_OES: case GL_LINE_STIPPLE: case GL_POLYGON_STIPPLE:
-  case GL_AUTO_NORMAL: case GL_TEXTURE_1D:
+  case GL_AUTO_NORMAL:
   case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T:
   case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
     return 1;
@@ -877,6 +895,7 @@ ff_getf (GLenum pname, GLfloat *v)
   case GL_LIGHT_MODEL_AMBIENT: copy4 (v, S.model_ambient); return 1;
   case GL_MATRIX_MODE:    v[0] = S.matrix_mode; return 1;
   case GL_SHADE_MODEL:    v[0] = S.shade_model; return 1;
+  case 0x0BF0:            v[0] = S.logic_op; return 1;  /* LOGIC_OP_MODE */
   case GL_MAX_LIGHTS:     v[0] = MAX_LIGHTS; return 1;
   case GL_MAX_CLIP_PLANES: v[0] = MAX_CLIP; return 1;
   case GL_MAX_TEXTURE_UNITS: v[0] = MAX_UNITS; return 1;
@@ -930,6 +949,15 @@ WRAP(glGetIntegerv) (GLenum pname, GLint *v)
 {
   GLfloat f[16];
   if (pname == GL_ACTIVE_TEXTURE) { v[0] = active_wanted; return; }
+  /* After a fixed-function draw WebGL may still have our program bound. */
+  if (pname == GL_CURRENT_PROGRAM) { v[0] = S.user_program; return; }
+  if (pname == GL_VERTEX_ARRAY_BINDING) { v[0] = S.user_vao; return; }
+  if (pname == GL_TEXTURE_BINDING_2D &&
+      active_wanted == GL_TEXTURE0 + S.active) {
+    /* WebGL would name our stand-in for texture 0. */
+    v[0] = S.units[S.active].bound;
+    return;
+  }
   if (pname == GL_TEXTURE_BINDING_2D) sync_active();
   if (ff_getf (pname, f)) {
     int n = (pname == GL_MODELVIEW_MATRIX || pname == GL_PROJECTION_MATRIX ||
@@ -968,8 +996,12 @@ WRAP(glGetString) (GLenum name)
     }
     return (const GLubyte *) S.extensions;
   }
+  /* Report what the context really is: GLES 3.0, with GLSL ES 3.00.
+     glsl-utils.c parses this ("OpenGL ES %d.%d") to pick the shaders'
+     #version; the GLES 1.1 API is there too, through this file. */
   if (name == GL_VERSION)
-    return (const GLubyte *) "OpenGL ES-CM 1.1 (wasmscreensaver on WebGL 2)";
+    return (const GLubyte *)
+      "OpenGL ES 3.0 (WebGL 2.0; GLES 1.1 by wasmscreensaver)";
   return REAL(glGetString) (name);
 }
 
@@ -1021,6 +1053,37 @@ tex_find (GLuint id, int create)
   return t;
 }
 
+/* GL and GLES 1 have a default texture object, named 0, on every unit:
+   many hacks (atlantis, stairs, ...) call glTexImage2D without ever
+   calling glGenTextures/glBindTexture.  WebGL has no such object; binding
+   0 binds nothing, and texImage2D/texParameter then fail with "no texture
+   bound to target".  Stand in for it with a hidden texture per unit,
+   bound whenever the app has 0 bound.  default_live[u] says WebGL really
+   has default_tex[u] bound on unit u (it starts out with nothing). */
+static GLuint default_tex[MAX_UNITS];
+static GLboolean default_live[MAX_UNITS];
+
+/* Bind unit S.active's default texture; the active unit must be synced. */
+static void
+bind_default_tex (void)
+{
+  int u = S.active;
+  if (!default_tex[u]) glGenTextures (1, &default_tex[u]);
+  REAL(glBindTexture) (GL_TEXTURE_2D, default_tex[u]);
+  default_live[u] = GL_TRUE;
+}
+
+/* Before a call that acts on the bound GL_TEXTURE_2D: make sure texture 0
+   means the default texture.  Also syncs the active unit. */
+static void
+tex_target_ready (GLenum target)
+{
+  sync_active();
+  if (target == GL_TEXTURE_2D && active_wanted == GL_TEXTURE0 + S.active &&
+      S.units[S.active].bound == 0 && !default_live[S.active])
+    bind_default_tex();
+}
+
 void
 WRAP(glActiveTexture) (GLenum t)
 {
@@ -1035,7 +1098,11 @@ WRAP(glBindTexture) (GLenum target, GLuint id)
 {
   ff_init();
   sync_active();
-  if (target == GL_TEXTURE_2D) S.units[S.active].bound = id;
+  if (target == GL_TEXTURE_2D && active_wanted == GL_TEXTURE0 + S.active) {
+    S.units[S.active].bound = id;
+    if (id == 0) { bind_default_tex(); return; }
+    default_live[S.active] = GL_FALSE;
+  }
   REAL(glBindTexture) (target, id);
 }
 
@@ -1049,10 +1116,26 @@ WRAP(glDeleteTextures) (GLsizei n, const GLuint *ids)
         S.textures[k] = S.textures[--S.ntextures];
         break;
       }
-    for (int u = 0; u < MAX_UNITS; u++)
-      if (S.units[u].bound == ids[i]) S.units[u].bound = 0;
   }
   REAL(glDeleteTextures) (n, ids);
+  /* Units that had a deleted texture bound revert to texture 0, which in
+     WebGL is "nothing": put the default texture back there. */
+  for (int u = 0; u < MAX_UNITS; u++) {
+    GLuint b = S.units[u].bound;
+    if (!b) continue;
+    for (int i = 0; i < n; i++)
+      if (ids[i] == b) {
+        S.units[u].bound = 0;
+        default_live[u] = GL_FALSE;
+        if (default_tex[u]) {
+          REAL(glActiveTexture) (GL_TEXTURE0 + u);
+          REAL(glBindTexture) (GL_TEXTURE_2D, default_tex[u]);
+          default_live[u] = GL_TRUE;
+          REAL(glActiveTexture) (active_real);
+        }
+        break;
+      }
+  }
 }
 
 static GLenum
@@ -1085,7 +1168,7 @@ WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
                     GLenum format, GLenum type, const void *data)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   /* Desktop-style internal formats (1..4, GL_RGB8, ...) become the
      unsized GLES formats WebGL accepts with unsized external formats. */
   GLenum base = base_format (internal);
@@ -1097,7 +1180,14 @@ WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
   }
-  GLint ifmt = (type == GL_UNSIGNED_BYTE) ? (GLint) format : internal;
+  /* Byte data in a GLES 1 format gets the matching unsized internal
+     format; anything else (GL_R8 with GL_RED from GLSL hacks, float
+     formats, ...) is already a valid WebGL 2 combination. */
+  GLint ifmt = internal;
+  if (type == GL_UNSIGNED_BYTE &&
+      (format == GL_ALPHA || format == GL_LUMINANCE ||
+       format == GL_LUMINANCE_ALPHA || format == GL_RGB || format == GL_RGBA))
+    ifmt = format;
   if (ifmt == GL_INTENSITY) ifmt = GL_LUMINANCE;
   REAL(glTexImage2D) (target, level, ifmt, w, h, border, format, type, data);
   maybe_mipmap (target, level);
@@ -1108,10 +1198,67 @@ WRAP(glTexSubImage2D) (GLenum target, GLint level, GLint x, GLint y,
                        GLsizei w, GLsizei h, GLenum format, GLenum type,
                        const void *data)
 {
-  sync_active();
+  tex_target_ready (target);
   if (format == GL_BGRA_EXT) format = GL_RGBA;
   REAL(glTexSubImage2D) (target, level, x, y, w, h, format, type, data);
   maybe_mipmap (target, level);
+}
+
+/* The canvas is created with alpha: false, so the default framebuffer is
+   RGB.  GLES 1 copies from it into RGBA textures with alpha = 1, but WebGL 2
+   (ES 3 rules) refuses copyTex[Sub]Image when the texture has components
+   the framebuffer lacks: INVALID_OPERATION (noof's screenshot texture).
+
+   Is the read framebuffer the default one? */
+static int
+reading_default_fb (void)
+{
+  GLint fb = 0;
+  REAL(glGetIntegerv) (GL_READ_FRAMEBUFFER_BINDING, &fb);
+  return fb == 0;
+}
+
+static int
+has_alpha (GLenum base)
+{
+  return base == GL_RGBA || base == GL_ALPHA || base == GL_LUMINANCE_ALPHA;
+}
+
+/* For glCopyTexSubImage2D from the default framebuffer into a texture
+   with alpha: blit the region into a scratch RGBA renderbuffer first
+   (blits may convert formats), and copy from there. */
+static void
+copy_sub_via_rgba (GLenum target, GLint level, GLint xo, GLint yo,
+                   GLint x, GLint y, GLsizei w, GLsizei h)
+{
+  static GLuint fbo, rb;
+  static GLsizei rb_w, rb_h;
+  GLint draw_fb = 0;
+  REAL(glGetIntegerv) (GL_DRAW_FRAMEBUFFER_BINDING, &draw_fb);
+  if (!fbo) {
+    glGenFramebuffers (1, &fbo);
+    glGenRenderbuffers (1, &rb);
+  }
+  if (w > rb_w || h > rb_h) {
+    rb_w = w > rb_w ? w : rb_w;
+    rb_h = h > rb_h ? h : rb_h;
+    glBindRenderbuffer (GL_RENDERBUFFER, rb);
+    glRenderbufferStorage (GL_RENDERBUFFER, GL_RGBA8, rb_w, rb_h);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_RENDERBUFFER, rb);
+  }
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+  /* Blits are scissored; copies are not. */
+  GLboolean scissor = REAL(glIsEnabled) (GL_SCISSOR_TEST);
+  if (scissor) REAL(glDisable) (GL_SCISSOR_TEST);
+  glBlitFramebuffer (x, y, x + w, y + h, 0, 0, w, h,
+                     GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  if (scissor) REAL(glEnable) (GL_SCISSOR_TEST);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, fbo);
+  REAL(glCopyTexSubImage2D) (target, level, xo, yo, 0, 0, w, h);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, 0);
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, draw_fb);
 }
 
 void
@@ -1119,13 +1266,16 @@ WRAP(glCopyTexImage2D) (GLenum target, GLint level, GLenum internal,
                         GLint x, GLint y, GLsizei w, GLsizei h, GLint border)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   GLenum base = base_format (internal);
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
   }
-  REAL(glCopyTexImage2D) (target, level, base, x, y, w, h, border);
+  /* From the RGB default framebuffer, alpha would be 1 anyway. */
+  GLenum copy_fmt = base;
+  if (base == GL_RGBA && reading_default_fb()) copy_fmt = GL_RGB;
+  REAL(glCopyTexImage2D) (target, level, copy_fmt, x, y, w, h, border);
   maybe_mipmap (target, level);
 }
 
@@ -1133,8 +1283,13 @@ void
 WRAP(glCopyTexSubImage2D) (GLenum target, GLint level, GLint xo, GLint yo,
                            GLint x, GLint y, GLsizei w, GLsizei h)
 {
-  sync_active();
-  REAL(glCopyTexSubImage2D) (target, level, xo, yo, x, y, w, h);
+  tex_target_ready (target);
+  tex_info *t = (target == GL_TEXTURE_2D)
+    ? tex_find (S.units[S.active].bound, 0) : NULL;
+  if (t && has_alpha (t->format) && w > 0 && h > 0 && reading_default_fb())
+    copy_sub_via_rgba (target, level, xo, yo, x, y, w, h);
+  else
+    REAL(glCopyTexSubImage2D) (target, level, xo, yo, x, y, w, h);
   maybe_mipmap (target, level);
 }
 
@@ -1142,7 +1297,7 @@ static int
 tex_param (GLenum target, GLenum pname, GLfloat v)
 {
   ff_init();
-  sync_active();
+  tex_target_ready (target);
   if (pname == GL_GENERATE_MIPMAP) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->gen_mipmap = v != 0;
@@ -1178,8 +1333,30 @@ WRAP(glBindBuffer) (GLenum target, GLuint b)
 {
   ff_init();
   if (target == GL_ARRAY_BUFFER) S.array_buffer = b;
-  else if (target == GL_ELEMENT_ARRAY_BUFFER) S.element_buffer = b;
+  else if (target == GL_ELEMENT_ARRAY_BUFFER) {
+    S.element_buffer = b;
+    if (!S.user_vao) S.vao0_element_buffer = b;
+  }
   REAL(glBindBuffer) (target, b);
+}
+
+/* Hacks with their own shaders (glsl-utils.c) may use their own vertex
+   array objects.  Our fixed-function draws use a private VAO and put
+   the app's binding back afterwards; the element buffer binding is VAO
+   state, so follow it. */
+void
+WRAP(glBindVertexArray) (GLuint v)
+{
+  ff_init();
+  S.user_vao = v;
+  REAL(glBindVertexArray) (v);
+  if (!v) {
+    S.element_buffer = S.vao0_element_buffer;
+  } else {
+    GLint e = 0;
+    REAL(glGetIntegerv) (GL_ELEMENT_ARRAY_BUFFER_BINDING, &e);
+    S.element_buffer = e;
+  }
 }
 
 void
@@ -1191,6 +1368,67 @@ WRAP(glUseProgram) (GLuint p)
   S.current_program = p;
   REAL(glUseProgram) (p);
 }
+
+/* The canvas's framebuffer is RGB8 (alpha: false) and single-sampled.
+   WebGL 2 only resolves a multisampled framebuffer into one of exactly
+   the same format, so hopffibration's MSAA blit (from GL_RGBA8) into it
+   fails with GL_INVALID_OPERATION.  Blits into the canvas therefore go
+   through a single-sampled GL_RGBA8 renderbuffer: resolve there, then
+   copy (and convert) to the canvas. */
+void
+WRAP(glBlitFramebuffer) (GLint sx0, GLint sy0, GLint sx1, GLint sy1,
+                         GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                         GLbitfield mask, GLenum filter)
+{
+  static GLuint fbo, rb;
+  static GLint rb_w, rb_h;
+  GLint draw = 0, read = 0;
+  REAL(glGetIntegerv) (GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  REAL(glGetIntegerv) (GL_READ_FRAMEBUFFER_BINDING, &read);
+  if (draw || !read || !(mask & GL_COLOR_BUFFER_BIT) ||
+      sx0 < 0 || sy0 < 0 || sx1 < 0 || sy1 < 0) {
+    REAL(glBlitFramebuffer) (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1,
+                             mask, filter);
+    return;
+  }
+  if (mask & ~GL_COLOR_BUFFER_BIT)
+    REAL(glBlitFramebuffer) (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1,
+                             mask & ~GL_COLOR_BUFFER_BIT, GL_NEAREST);
+
+  GLint w = sx0 > sx1 ? sx0 : sx1, h = sy0 > sy1 ? sy0 : sy1;
+  if (!fbo) {
+    glGenFramebuffers (1, &fbo);
+    glGenRenderbuffers (1, &rb);
+  }
+  if (w > rb_w || h > rb_h) {
+    GLint old_rb = 0;
+    REAL(glGetIntegerv) (GL_RENDERBUFFER_BINDING, &old_rb);
+    rb_w = w > rb_w ? w : rb_w;
+    rb_h = h > rb_h ? h : rb_h;
+    glBindRenderbuffer (GL_RENDERBUFFER, rb);
+    glRenderbufferStorage (GL_RENDERBUFFER, GL_RGBA8, rb_w, rb_h);
+    glBindRenderbuffer (GL_RENDERBUFFER, old_rb);
+    glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer (GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_RENDERBUFFER, rb);
+  }
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, fbo);
+  /* A multisample resolve needs identical source and target rectangles. */
+  REAL(glBlitFramebuffer) (sx0, sy0, sx1, sy1, sx0, sy0, sx1, sy1,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, fbo);
+  REAL(glBlitFramebuffer) (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1,
+                           GL_COLOR_BUFFER_BIT, filter);
+  glBindFramebuffer (GL_READ_FRAMEBUFFER, read);
+}
+
+/* wasm-ld only resolves __real_glFoo when something names glFoo itself;
+   these references (which become __wrap_glFoo) make sure of that for
+   wrapped functions that few hacks call. */
+__attribute__((used)) static void *const keep_real[] = {
+  (void *) glBindVertexArray, (void *) glBlitFramebuffer,
+};
 
 
 /***************************************************************************
@@ -1211,6 +1449,7 @@ enum {
   /* bits 16..17: fog mode (0 none, 1 linear, 2 exp, 3 exp2) */
   /* bits 18..20: alpha func (0 = no test) */
   /* bits 21..26: clip plane mask */
+  /* bits 27..30: logic op & 15; bit 31: logic op on */
   /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
   /* bits 40..47: unit 1 */
 };
@@ -1263,10 +1502,14 @@ current_key (GLenum prim)
   unsigned cm = 0;
   for (int i = 0; i < MAX_CLIP; i++) if (S.clip_on[i]) cm |= 1u << i;
   k |= (ff_key) cm << 21;
+  if (S.logic_on && S.logic_op != GL_COPY && (S.logic_op & ~15u) == 0x1500)
+    k |= ((ff_key) 1 << 31) | ((ff_key) (S.logic_op & 15) << 27);
   for (int u = 0; u < MAX_UNITS; u++) {
     tex_unit *t = &S.units[u];
-    if (!t->tex2d || !t->bound) continue;
+    if (!t->tex2d) continue;
     tex_info *ti = tex_find (t->bound, 0);
+    /* Texture 0 counts once it has an image (see default_tex). */
+    if (!t->bound && !(default_live[u] && ti)) continue;
     unsigned bits = 1 | (env_code (t->env_mode) << 1) |
                     (fmt_code (ti ? ti->format : GL_RGBA) << 4);
     k |= (ff_key) bits << (32 + 8*u);
@@ -1283,7 +1526,18 @@ struct program {
   GLint u_lamb[MAX_LIGHTS], u_ldif[MAX_LIGHTS], u_lspec[MAX_LIGHTS];
   GLint u_lpos[MAX_LIGHTS], u_lspot[MAX_LIGHTS], u_latt[MAX_LIGHTS];
   GLint u_fogc, u_fogp, u_aref, u_clip[MAX_CLIP];
+  GLint u_dst, u_dstorg;
 };
+
+/* GLSL for the logic ops, GL_CLEAR (0x1500) to GL_SET (0x150F), on uvec4
+   s (fragment) and d (framebuffer). */
+static const char *logic_glsl[16] = {
+  "uvec4(0u)", "s & d", "s & ~d", "s", "~s & d", "d", "s ^ d", "s | d",
+  "~(s | d)", "~(s ^ d)", "~d", "s | ~d", "~s", "~s | d", "~(s & d)",
+  "uvec4(255u)" };
+
+/* Texture unit for the framebuffer copy: far above what hacks use. */
+#define LOGIC_UNIT 15
 
 /* Small growable string builder. */
 typedef struct { char *s; size_t n, cap; } sb;
@@ -1359,6 +1613,9 @@ build_program (ff_key k)
             "uniform vec3 u_fogp;\n");  /* density, start, end */
   }
   if (afunc) sb_add (&f, "uniform float u_aref;\n");
+  int logic = (k >> 31) & 1, lop = (k >> 27) & 15;
+  if (logic) sb_add (&f, "uniform highp sampler2D u_dst;\n"
+                     "uniform ivec2 u_dstorg;\n");
   for (int i = 0; i < MAX_CLIP; i++) {
     if (!(clipmask & (1 << i))) continue;
     sb_add (&v, "uniform vec4 u_clip%d;\nout float v_clip%d;\n", i, i);
@@ -1498,6 +1755,17 @@ build_program (ff_key k)
   if (afunc)
     sb_add (&f, "  { float a = c.a, r = u_aref; if (!(%s)) discard; }\n",
             afunc_glsl[afunc - 1]);
+  if (logic)
+    /* On 8-bit channels, as GL does on the framebuffer's bits.  Alpha is
+       the fragment's: the canvas has none. */
+    sb_add (&f,
+      "  {\n"
+      "    uvec4 s = uvec4(round(clamp(c, 0.0, 1.0) * 255.0));\n"
+      "    uvec4 d = uvec4(round(texelFetch(u_dst,\n"
+      "                ivec2(gl_FragCoord.xy) - u_dstorg, 0) * 255.0));\n"
+      "    uvec4 r = (%s) & 255u;\n"
+      "    c = vec4(vec3(r.rgb) / 255.0, c.a);\n"
+      "  }\n", logic_glsl[lop]);
   sb_add (&f, "  o_color = c;\n}\n");
 
   GLuint vs = compile (GL_VERTEX_SHADER, v.s);
@@ -1532,6 +1800,7 @@ build_program (ff_key k)
   LOC (u_point, "u_point");
   LOC (u_model_amb, "u_model_amb");
   LOC (u_fogc, "u_fogc"); LOC (u_fogp, "u_fogp"); LOC (u_aref, "u_aref");
+  LOC (u_dst, "u_dst"); LOC (u_dstorg, "u_dstorg");
   char nm[32];
   for (int u = 0; u < MAX_UNITS; u++) {
     snprintf (nm, sizeof(nm), "u_tm%d", u);   LOC (u_tm[u], nm);
@@ -1675,6 +1944,31 @@ stream_alloc (GLsizeiptr bytes)
   return off;
 }
 
+static GLsizeiptr
+client_bytes (const client_array *a, GLsizei count)
+{
+  int esize = a->size * type_size (a->type);
+  int stride = a->stride ? a->stride : esize;
+  return (((GLsizeiptr) (count - 1) * stride + esize) + 15) & ~15;
+}
+
+/* Make room in the streaming VBO for all of a draw's client arrays at
+   once.  Orphaning it (glBufferData) between two of them would throw
+   away the ones already uploaded: the draw then read zeros for, say, its
+   positions, and drew nothing (cityflow went blank whenever the buffer
+   wrapped around). */
+static void
+stream_reserve (GLsizeiptr bytes)
+{
+  if (S.vbo_used + bytes <= S.vbo_size) return;
+  GLsizeiptr sz = S.vbo_size ? S.vbo_size : 1 << 20;
+  while (sz < bytes) sz *= 2;
+  S.vbo_size = sz;
+  REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.stream_vbo);
+  glBufferData (GL_ARRAY_BUFFER, sz, NULL, GL_STREAM_DRAW);  /* orphan */
+  S.vbo_used = 0;
+}
+
 /* Points attribute `loc` at array `a` for vertices [first, first+count).
    Client-memory arrays are copied into the streaming VBO so that vertex
    `first` lands at index 0; buffer-backed ones are used in place. */
@@ -1701,6 +1995,55 @@ bind_array (int loc, client_array *a, GLint first, GLsizei count,
   }
 }
 
+/* For a draw with a logic op: copy the viewport's part of the draw
+   framebuffer into a texture for the shader to read, and turn blending
+   off (GL ignores it while a logic op is on). */
+static GLboolean logic_blend_off;
+
+static void
+setup_logic_op (program *p)
+{
+  static GLuint tex;
+  static GLint tex_w, tex_h;
+  GLint vp[4], draw = 0, read = 0;
+  REAL(glGetIntegerv) (GL_VIEWPORT, vp);
+  if (vp[2] <= 0 || vp[3] <= 0) return;
+  REAL(glActiveTexture) (GL_TEXTURE0 + LOGIC_UNIT);
+  if (!tex) {
+    glGenTextures (1, &tex);
+    REAL(glBindTexture) (GL_TEXTURE_2D, tex);
+    REAL(glTexParameteri) (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    REAL(glTexParameteri) (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  } else {
+    REAL(glBindTexture) (GL_TEXTURE_2D, tex);
+  }
+  if (vp[2] > tex_w || vp[3] > tex_h) {
+    tex_w = vp[2] > tex_w ? vp[2] : tex_w;
+    tex_h = vp[3] > tex_h ? vp[3] : tex_h;
+    /* RGB: the canvas has no alpha, and a copy may not add any. */
+    REAL(glTexImage2D) (GL_TEXTURE_2D, 0, GL_RGB, tex_w, tex_h, 0,
+                        GL_RGB, GL_UNSIGNED_BYTE, NULL);
+  }
+  REAL(glGetIntegerv) (GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  REAL(glGetIntegerv) (GL_READ_FRAMEBUFFER_BINDING, &read);
+  if (read != draw) glBindFramebuffer (GL_READ_FRAMEBUFFER, draw);
+  /* glCopyTexSubImage2D is not scissored, so this is the whole viewport. */
+  REAL(glCopyTexSubImage2D) (GL_TEXTURE_2D, 0, 0, 0,
+                             vp[0], vp[1], vp[2], vp[3]);
+  if (read != draw) glBindFramebuffer (GL_READ_FRAMEBUFFER, read);
+  REAL(glActiveTexture) (active_real);
+  glUniform1i (p->u_dst, LOGIC_UNIT);
+  glUniform2i (p->u_dstorg, vp[0], vp[1]);
+
+  char *st = real_cap_state (GL_BLEND);
+  GLboolean blend = (st && *st) ? *st == 2 : REAL(glIsEnabled) (GL_BLEND);
+  if (st) *st = blend ? 2 : 1;
+  if (blend) {
+    REAL(glDisable) (GL_BLEND);
+    logic_blend_off = GL_TRUE;
+  }
+}
+
 static void
 setup_draw (GLenum mode, GLint first, GLsizei count)
 {
@@ -1709,7 +2052,7 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
     glGenBuffers (1, &S.stream_vbo);
     glGenBuffers (1, &S.stream_ibo);
   }
-  glBindVertexArray (S.vao);
+  REAL(glBindVertexArray) (S.vao);
 
   program *p = get_program (current_key (mode));
   if (S.current_program != p->prog) {
@@ -1717,6 +2060,23 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
     S.current_program = p->prog;
   }
   upload_uniforms (p);
+  if (p->u_dst >= 0) setup_logic_op (p);
+
+  int use_normal = S.normal_a.enabled && (p->key & K_LIGHTING);
+  int use_tex[MAX_UNITS];
+  for (int u = 0; u < MAX_UNITS; u++)
+    use_tex[u] = S.texc[u].enabled && ((p->key >> (32 + 8*u)) & 1);
+  GLsizeiptr need = 0;
+  if (S.vertex.enabled && !S.vertex.buffer)
+    need += client_bytes (&S.vertex, count);
+  if (S.color_a.enabled && !S.color_a.buffer)
+    need += client_bytes (&S.color_a, count);
+  if (use_normal && !S.normal_a.buffer)
+    need += client_bytes (&S.normal_a, count);
+  for (int u = 0; u < MAX_UNITS; u++)
+    if (use_tex[u] && !S.texc[u].buffer)
+      need += client_bytes (&S.texc[u], count);
+  stream_reserve (need);
 
   if (S.vertex.enabled) bind_array (A_POS, &S.vertex, first, count, 0);
   else { glDisableVertexAttribArray (A_POS);
@@ -1726,14 +2086,14 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
   else { glDisableVertexAttribArray (A_COLOR);
          glVertexAttrib4fv (A_COLOR, S.color); }
 
-  if (S.normal_a.enabled && (p->key & K_LIGHTING))
+  if (use_normal)
     bind_array (A_NORMAL, &S.normal_a, first, count, 1);
   else { glDisableVertexAttribArray (A_NORMAL);
          glVertexAttrib4f (A_NORMAL, S.normal[0], S.normal[1], S.normal[2], 0); }
 
   for (int u = 0; u < MAX_UNITS; u++) {
     int loc = A_TEX0 + u;
-    if (S.texc[u].enabled && ((p->key >> (32 + 8*u)) & 1))
+    if (use_tex[u])
       bind_array (loc, &S.texc[u], first, count, 0);
     else { glDisableVertexAttribArray (loc);
            glVertexAttrib4fv (loc, S.texcoord[u]); }
@@ -1743,12 +2103,41 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
 static void
 finish_draw (void)
 {
-  glBindVertexArray (0);
+  if (logic_blend_off) {
+    REAL(glEnable) (GL_BLEND);
+    logic_blend_off = GL_FALSE;
+  }
+  REAL(glBindVertexArray) (S.user_vao);
   REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.array_buffer);
   if (S.user_program && S.current_program != S.user_program) {
     REAL(glUseProgram) (S.user_program);
     S.current_program = S.user_program;
   }
+}
+
+#define GL_QUADS      0x0007
+#define GL_QUAD_STRIP 0x0008
+#define GL_POLYGON    0x0009
+
+static void draw_elements (GLenum mode, GLsizei count, GLenum type,
+                           const void *indices, int client_indices);
+
+/* Desktop GL primitives that GLES lacks.  jwzgles converts them inside
+   glBegin/glEnd, but not in glDrawArrays (flurry draws GL_QUADS arrays). */
+static void
+draw_quads (GLint first, GLsizei count)
+{
+  GLsizei nq = count / 4;
+  if (nq <= 0) return;
+  GLuint *idx = malloc ((size_t) nq * 6 * sizeof(GLuint));
+  for (GLsizei q = 0; q < nq; q++) {
+    GLuint b = first + 4 * q;
+    GLuint *o = idx + 6 * q;
+    o[0] = b; o[1] = b + 1; o[2] = b + 2;
+    o[3] = b; o[4] = b + 2; o[5] = b + 3;
+  }
+  draw_elements (GL_TRIANGLES, nq * 6, GL_UNSIGNED_INT, idx, 1);
+  free (idx);
 }
 
 void
@@ -1759,6 +2148,9 @@ WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
     if (count > 0) REAL(glDrawArrays) (mode, first, count);
     return;
   }
+  if (mode == GL_QUADS) { draw_quads (first, count); return; }
+  if (mode == GL_QUAD_STRIP) { mode = GL_TRIANGLE_STRIP; count &= ~1; }
+  if (mode == GL_POLYGON) mode = GL_TRIANGLE_FAN;
   setup_draw (mode, first, count);
   REAL(glDrawArrays) (mode, 0, count);
   finish_draw ();
@@ -1773,19 +2165,47 @@ WRAP(glDrawElements) (GLenum mode, GLsizei count, GLenum type,
     if (count > 0) REAL(glDrawElements) (mode, count, type, indices);
     return;
   }
+  if (mode == GL_QUADS && !S.element_buffer) {
+    GLsizei nq = count / 4;
+    int isz = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 4;
+    GLuint *idx = malloc ((size_t) nq * 6 * sizeof(GLuint) + 1);
+    for (GLsizei i = 0; i < nq * 4; i++) {
+      GLuint v = (isz == 1) ? ((const uint8_t *) indices)[i]
+               : (isz == 2) ? ((const uint16_t *) indices)[i]
+               : ((const uint32_t *) indices)[i];
+      static const int at[4][2] = { {0, 3}, {1, -1}, {2, 4}, {5, -1} };
+      GLuint *o = idx + 6 * (i / 4);
+      o[at[i % 4][0]] = v;
+      if (at[i % 4][1] >= 0) o[at[i % 4][1]] = v;
+    }
+    draw_elements (GL_TRIANGLES, nq * 6, GL_UNSIGNED_INT, idx, 1);
+    free (idx);
+    return;
+  }
+  if (mode == GL_QUAD_STRIP) { mode = GL_TRIANGLE_STRIP; count &= ~1; }
+  if (mode == GL_POLYGON) mode = GL_TRIANGLE_FAN;
+  draw_elements (mode, count, type, indices, !S.element_buffer);
+}
 
+/* client_indices: `indices` points at the indices, whatever the element
+   buffer binding; else it is an offset into the bound element buffer. */
+static void
+draw_elements (GLenum mode, GLsizei count, GLenum type,
+               const void *indices, int client_indices)
+{
+  if (count <= 0) return;
   /* Find the index range so client arrays can be uploaded compactly,
      then rebase the indices to start at 0. */
   const void *idx = indices;
   void *tmp = NULL;
-  if (S.element_buffer) {
+  if (!client_indices) {
     /* Indices live in a buffer object: we can't scan them cheaply, so
        upload whole client arrays.  jwzgles only uses client indices, so
        this path is rare. */
     if (S.vertex.enabled && !S.vertex.buffer)
       ff_warn_once ("buffer indices with client arrays");
     setup_draw (mode, 0, 65536);
-    glBindVertexArray (S.vao);
+    REAL(glBindVertexArray) (S.vao);
     REAL(glBindBuffer) (GL_ELEMENT_ARRAY_BUFFER, S.element_buffer);
     REAL(glDrawElements) (mode, count, type, indices);
     finish_draw ();

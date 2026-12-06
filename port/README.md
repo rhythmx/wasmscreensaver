@@ -16,8 +16,16 @@ The C side reuses the path upstream already takes on Android:
 | Xlib on GL | `upstream/jwxyz/jwxyz-gl.c` | X11 drawing calls rendered with GLES 1 |
 | GL 1.x on GLES | `upstream/jwxyz/jwzgles.c` | Old-style OpenGL for the GL hacks |
 | Web host | `src/jwxyz-web.c` | Stands in for `jwxyz-android.c`: WebGL setup, Pixmaps as FBO textures, resources, events, entry points |
+| jwxyz-gl fixes | `src/jwxyz-gl-fixes.c` | Replaces vtable entries of `jwxyz-gl.c`: `XFillPolygon` scan converted as the X server does (all shapes, both fill rules), `XPutImage` clipping at the left/top edges |
 | Browser services | `src/library_xss.js` | Context creation, fonts and text through canvas 2D, logging |
 | GLES 1 on WebGL 2 | `src/gles1-webgl2.c` | Fixed-function pipeline (matrices, lighting, materials, texture environments, fog, alpha test, clip planes) as generated shaders |
+
+Hacks with their own GLSL shaders (`hacks/glx/glsl-utils.c`: klein,
+hypertorus, hopffibration, ...) are built with `HAVE_GLSL`, as on Android,
+and run their shaders directly on WebGL 2; `glUseProgram(0)` hands drawing
+back to the fixed-function emulation.  WebGL has no logic ops, so
+`GL_COLOR_LOGIC_OP` (X11 GC functions such as `GXxor`) is done in the
+fragment shader, on a copy of the framebuffer taken before each such draw.
 
 Xlib drawing goes straight to the GPU, as on Android. The shared code is
 built with `-DHAVE_ANDROID` so upstream takes its mobile code paths; the
@@ -86,7 +94,7 @@ example `python3 -m http.server -d web`, then open `index.html`
 | `remember` | `false` | Keep changes made in the settings dialog in `localStorage` |
 | `lock` | `false` | Cosmetic lock screen: `true` or `{"user", "title", "timeout"}` (see below) |
 | `manual` | `false` | Don't animate; run frames with `player.step(n)` and read them with `player.pixels()` |
-| `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for (see Testing) |
+| `testClock` | `false` | Virtual clock: time advances only by the delay each frame asks for, or one 60 Hz frame if that is 0 (see Testing) |
 
 The element fires `xscreensaver:start` with `detail.name` when a hack starts.
 
@@ -173,18 +181,27 @@ test/run.py                # or: test/run.py substrate gears
 Today the X11 hacks match native pixel for pixel; GL hacks differ only along
 polygon edges (SSIM above 0.998).
 
-## Adding a hack
+## Which hacks are built
 
-Add its name to `HACKS_X11` (for `hacks/*.c`) or `HACKS_GL` (for
-`hacks/glx/*.c`) in the `Makefile`. If it is built from more than one
-source file, list the others in `EXTRA_SRC_<name>` (see `hacks/Makefile.in`
-or `hacks/glx/Makefile.in` for what the native build links). Add it to
-`test/hacks.json` too.
+Every hack upstream builds natively, minus `tools/skip-hacks.txt`.
+`tools/gen-hacklist.py` reads the link rules in upstream's
+`hacks/Makefile.in` and `hacks/glx/Makefile.in` and writes
+`build/hacklist.mk`: `HACKS_X11`, `HACKS_GL`, and `EXTRA_SRC_<name>` for
+hacks built from several files. A new upstream hack is picked up
+automatically. `make HACKS="a b"` builds a subset.
+
+Upstream bugs that only bite in wasm get a header in `src/hackfix/`,
+forced into that hack with `CFLAGS_<name>` in the Makefile.
+
+To check every hack against native, not only the curated list in
+`test/hacks.json`: `test/run.py --all`. To check that every hack starts
+and draws: run `test/run-wasm.js` over all of them and summarize with
+`test/smoke-report.py`.
 
 ## Known gaps
 
-- X11 GC functions other than `GXcopy` (`GXxor`, `GXinvert`, ...) are
-  ignored: WebGL has no logic ops. About a dozen hacks use them.
 - URL text sources (`-text-url`) and asset folders are stubbed out.
 - Lines are always 1 pixel wide (`glLineWidth` is capped by browsers).
 - `GL_COMBINE` texture environments fall back to `GL_MODULATE`.
+- Hacks that need a picture file's raw bytes (glitchpeg) are not built;
+  see `tools/skip-hacks.txt`.
