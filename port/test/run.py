@@ -166,7 +166,9 @@ def run_native(t, display, image):
             # on the root, unlike the web (and xscreensaver's own windows);
             # fluidballs works in root coordinates, so its float physics
             # rounded differently and drifted apart after ~40 frames.
-            '-xrm', '*borderWidth: 0']
+            # By class: the shell's is BorderWidth, while a hack's own
+            # borderWidth resource (twang's) is read as class Integer.
+            '-xrm', '*BorderWidth: 0']
     for k, v in t.get('settings', {}).items():
         if not k.startswith('-'):           # a resource name
             args += ['-xrm', f'*{k}: {v}']

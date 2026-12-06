@@ -201,11 +201,7 @@
         "transparent": "False"
       }
     },
-    "boxfit": {
-      "settings": {
-        "borderSize": "0"
-      }
-    },
+    "boxfit": {},
     "goop": {
       "settings": {
         "mode": "opaque"
@@ -224,7 +220,20 @@
     },
     "ccurve": {
       "min_ssim": 0.97
+    },
+    "flag": {
+      "settings": {
+        "-bitmap": "(default)"
+      }
+    },
+    "bouboule": {},
+    "greynetic": {},
+    "fireworkx": {
+      "min_ssim": 0.98
+    },
+    "hyperball": {
+      "min_ssim": 0.97
     }
   },
-  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence. qix: its colors come from hsv_to_rgb(random(), frand(), frand()), whose argument evaluation order differs between gcc (native) and clang (web), so shapes match pixel for pixel but colors don't; transparent is off because native TrueColor can't do it. bsod: MacsBug and other text modes differ by font; Atari has no text. pong, m6502: the web port is built as Android (HAVE_MOBILE), whose analogtv defaults are TVBrightness 3 and TVContrast 400; the native side is given the same. twang: frame 1 shows grabclient's 'Loading...', which the native harness's image loader doesn't draw. penetrate, juggle: score and pattern-name text differ by font. wormhole, vines: cos()/sin() of large arguments differ in the last bit between glibc and wasm's libm, which moves a few line endpoints by a pixel.GL rasterization (SwiftShader vs Mesa): cubicgrid (2x2 points flip at pixel boundaries), glforestfire (ground texture sampled GL_NEAREST at heavy minification), glplanet (star points, night-side texels), antinspect (1-pixel wireframe lines), handsy (antialiased wide-line coverage), cubetwist (z-fighting of coplanar faces), headroom, boxed, gflux, flipscreen3d (polygon edges, texture filtering). gltext: its default text comes from a program whose output differs. esper: the native harness names the test image without its extension, and the label's font differs."
+  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence. qix: its colors come from hsv_to_rgb(random(), frand(), frand()), whose argument evaluation order differs between gcc (native) and clang (web), so shapes match pixel for pixel but colors don't; transparent is off because native TrueColor can't do it. bsod: MacsBug and other text modes differ by font; Atari has no text. pong, m6502: the web port is built as Android (HAVE_MOBILE), whose analogtv defaults are TVBrightness 3 and TVContrast 400; the native side is given the same. twang: frame 1 shows grabclient's 'Loading...', which the native harness's image loader doesn't draw. penetrate, juggle: score and pattern-name text differ by font. wormhole, vines: cos()/sin() of large arguments differ in the last bit between glibc and wasm's libm, which moves a few line endpoints by a pixel.GL rasterization (SwiftShader vs Mesa): cubicgrid (2x2 points flip at pixel boundaries), glforestfire (ground texture sampled GL_NEAREST at heavy minification), glplanet (star points, night-side texels), antinspect (1-pixel wireframe lines), handsy (antialiased wide-line coverage), cubetwist (z-fighting of coplanar faces), headroom, boxed, gflux, flipscreen3d (polygon edges, texture filtering). gltext: its default text comes from a program whose output differs. esper: the native harness names the test image without its extension, and the label's font differs. deluxe: transparent is off because native TrueColor can't do it (as qix). goop: opaque mode, as transparent mode needs a non-TrueColor visual natively. droste: frame 1 shows grabclient's 'Loading...' (as twang). flag: the built-in bitmap instead of text, which is drawn in the 'fixed' font (src/hackfix/flag.sed lets jwxyz honour -bitmap). ccurve, hyperball: cos()/sin()/atan2() differ in the last bit between glibc and wasm's libm, which moves line endpoints by a pixel (as wormhole). fireworkx: natively built for x86_64 it uses its SSE2 glow_blur()/chromo_2x2_light(), which round differently from the C versions wasm runs; the glow differs by a few levels."
 }

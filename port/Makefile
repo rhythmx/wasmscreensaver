@@ -244,6 +244,10 @@ CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 CFLAGS_binaryring := -include src/hackfix/pixel-float.h
 CFLAGS_binaryhorizon := -include src/hackfix/pixel-float.h
 CFLAGS_cynosure := -include src/hackfix/x11-path.h
+CFLAGS_fireworkx := -include src/hackfix/fireworkx.h
+CFLAGS_greynetic := -include src/hackfix/greynetic.h
+CFLAGS_filmleader := -include src/hackfix/analogtv-desktop.h
+CFLAGS_boxfit := -include src/hackfix/x11-pixel.h
 # GL hacks whose HAVE_MOBILE code only resizes the scene for phones.
 DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
   esper glcells glplanet
@@ -267,7 +271,7 @@ $(foreach h,$(TEXGEN_HACKS),\
 # loses drawing there (hypercube and lisa redraw only what moved after
 # clearing everything; nerverot erases each new frame's lines as it draws
 # them).
-NATIVE_DBUF_HACKS := hypercube lisa nerverot
+NATIVE_DBUF_HACKS := hypercube lisa nerverot hyperball flag
 $(foreach h,$(NATIVE_DBUF_HACKS),$(eval SED_$(h) += src/hackfix/native-dbuf.sed))
 # android-clipmask.sed: upstream turns clip masks off on Android; they work
 # here, and without them sprites are drawn as solid rectangles.
@@ -276,6 +280,9 @@ $(foreach h,$(ANDROID_CLIPMASK_HACKS),$(eval SED_$(h) += src/hackfix/android-cli
 # One-off edits, explained in each script.
 SED_maze += src/hackfix/maze.sed
 SED_t3d += src/hackfix/t3d.sed
+SED_greynetic += src/hackfix/greynetic.sed
+SED_flag += src/hackfix/flag.sed
+SED_boxfit += src/hackfix/boxfit.sed
 
 define sed_rule
 $(OBJ)/patched/$(1).c: $(UP)/hacks/$(1).c $(SED_$(1))
