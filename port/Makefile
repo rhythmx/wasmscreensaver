@@ -209,6 +209,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glNewList,--wrap=jwzgles_glEndList \
+  -Wl,--wrap=init_GL \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
@@ -217,6 +218,7 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+CFLAGS_timetunnel := -include src/hackfix/timetunnel.h
 
 # GL hacks compiled without HAVE_MOBILE, so they draw at their desktop
 # scale and detail as on native X11 (see src/hackfix/desktop.h).
@@ -232,7 +234,7 @@ $(1): $(OUT)/$(1).js
 $(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
   $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
 $(foreach s,$(2) $(EXTRA_SRC_$(1)),
-$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
+$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) $(filter src/hackfix/%.h,$(CFLAGS_$(1))) | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) $$(CFLAGS_$(1)) -c $$< -o $$@
 )
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
