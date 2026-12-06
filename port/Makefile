@@ -91,12 +91,22 @@ WARN := -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
 
 CFLAGS := -std=gnu99 -D_GNU_SOURCE -include src/web-prelude.h $(OPT) $(WARN) $(DEFS) $(INCS)
 
+# Lines and arcs as the X server draws them (src/jwxyz-mi.c): the X
+# server's own rasterizers, from xorg-server 21.1.12, unmodified, built
+# against stand-ins for its headers.
+MI_DIR := third_party/xserver-mi
+MI_SRC := src/mi-glue.c \
+  $(addprefix $(MI_DIR)/,miwideline.c miarc.c mifillarc.c mizerarc.c \
+    mizerline.c mizerclip.c midash.c)
+
 # Shared runtime, same list as android/xscreensaver/jni/Android.mk minus
 # the Android host and the network/thread bits that make no sense here.
 COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
+  src/jwxyz-mi.c \
+  $(MI_SRC) \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -152,6 +162,10 @@ $(call objname,lib,$(1)): $(1) $(wildcard src/*.h) Makefile | $(OBJ)/lib
 	$$(CC) $$(CFLAGS) -DUSE_GL -c $$< -o $$@
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
+
+$(foreach s,$(MI_SRC),$(call objname,lib,$(s))): \
+  CFLAGS := -I$(MI_DIR)/shim -I$(MI_DIR) $(CFLAGS)
+$(foreach s,$(MI_SRC),$(call objname,lib,$(s))): $(wildcard $(MI_DIR)/*.h $(MI_DIR)/shim/*.h)
 
 $(OBJ)/lib $(OBJ)/hacks $(OUT):
 	mkdir -p $@
@@ -213,6 +227,36 @@ LDFLAGS := $(LDOPT) \
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 
+# Some jwxyz-only code in upstream hacks works around problems the web port
+# doesn't have, and makes them differ from X11.  For a hack with SED_<name>
+# set, the source is compiled from a copy under build/ edited by those sed
+# scripts (src/hackfix/*.sed); line numbers are kept.
+#
+# native-dbuf.sed takes the native X11 path where upstream marks a jwxyz-only
+# one with "Don't second-guess Quartz's double-buffering": jwxyz on macOS
+# and iOS double-buffers the window, so those hacks skip their own double
+# buffering and clear the window every frame.  The web host keeps the
+# window's contents between frames, as X11 does, and the jwxyz-only code
+# loses drawing there (hypercube and lisa redraw only what moved after
+# clearing everything; nerverot erases each new frame's lines as it draws
+# them).
+NATIVE_DBUF_HACKS := hypercube lisa nerverot
+$(foreach h,$(NATIVE_DBUF_HACKS),$(eval SED_$(h) += src/hackfix/native-dbuf.sed))
+# android-clipmask.sed: upstream turns clip masks off on Android; they work
+# here, and without them sprites are drawn as solid rectangles.
+ANDROID_CLIPMASK_HACKS := maze noseguy
+$(foreach h,$(ANDROID_CLIPMASK_HACKS),$(eval SED_$(h) += src/hackfix/android-clipmask.sed))
+# One-off edits, explained in each script.
+SED_maze += src/hackfix/maze.sed
+SED_t3d += src/hackfix/t3d.sed
+
+define sed_rule
+$(OBJ)/patched/$(1).c: $(UP)/hacks/$(1).c $(SED_$(1))
+	@mkdir -p $$(dir $$@)
+	{ echo '#line 1 "$$<"'; sed $(foreach f,$(SED_$(1)),-f $(f)) $$<; } > $$@.tmp && mv -f $$@.tmp $$@
+endef
+$(foreach h,$(HACKS_X11),$(if $(SED_$(h)),$(eval $(call sed_rule,$(h)))))
+
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
 define hack_rule
@@ -228,7 +272,7 @@ $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
 $(OUT)/$(1).js: $$($(1)_OBJS) $(OBJ)/libxss.a src/library_xss.js | $(OUT)
 	$$(CC) $$(LDFLAGS) -o $$@ $$($(1)_OBJS) $(OBJ)/libxss.a
 endef
-$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,)))
+$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(if $(SED_$(h)),$(OBJ)/patched/$(h).c,$(UP)/hacks/$(h).c),)))
 $(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL)))
 
 $(HACKLIST): tools/gen-hacklist.py tools/skip-hacks.txt Makefile \

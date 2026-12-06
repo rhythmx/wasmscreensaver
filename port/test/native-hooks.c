@@ -40,7 +40,11 @@
 #endif
 
 /* Must match XSS_TEST_EPOCH in src/jwxyz-web.c. */
-#define XSS_TEST_EPOCH 1000000000LL
+/* 1e6 seconds (Jan 12 1970): small enough that time in milliseconds,
+   tv_sec * 1000, still fits in 32 bits.  wasm32 has a 32-bit long and
+   x86_64 a 64-bit one, so hacks that keep milliseconds in a long
+   (spotlight, zoom: currentTimeInMs) wrapped on one side only. */
+#define XSS_TEST_EPOCH 1000000LL
 
 static long long vclock_us = XSS_TEST_EPOCH * 1000000LL;
 

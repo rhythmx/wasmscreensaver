@@ -132,7 +132,11 @@ __wrap_ya_rand_init (unsigned int seed)
   clock off they pass through.
  */
 
-#define XSS_TEST_EPOCH 1000000000LL
+/* 1e6 seconds (Jan 12 1970): small enough that time in milliseconds,
+   tv_sec * 1000, still fits in 32 bits.  wasm32 has a 32-bit long and
+   x86_64 a 64-bit one, so hacks that keep milliseconds in a long
+   (spotlight, zoom: currentTimeInMs) wrapped on one side only. */
+#define XSS_TEST_EPOCH 1000000LL
 #define XSS_TEST_MIN_FRAME_US 16667   /* one frame at 60 Hz */
 
 static Bool test_clock_p = False;
@@ -1002,8 +1006,10 @@ xss_start (int w, int h, const char *base, const char *settings,
   }
 
   Assert (wnd == XRootWindow (rh->dpy, 0), "Wrong root window.");
-  if (rh->jwxyz_gl_p)
+  if (rh->jwxyz_gl_p) {
     jwxyz_web_patch_vtable (rh->dpy);
+    jwxyz_web_patch_vtable_mi (rh->dpy);
+  }
 
   if (rh->jwxyz_gl_p)
     rh->copy_gc = XCreateGC (rh->dpy, &rh->frontbuffer, 0, NULL);
@@ -1044,6 +1050,20 @@ xss_frame (void)
 
     rh->closure = init_cb (rh->dpy, wnd, rh->xsft->setup_arg);
     rh->initted_p = True;
+
+    /* On X11 the first events, PropertyNotify for the properties Xt sets
+       on the new window, reach the hack's event handler after init and
+       before the first draw.  xlockmore hacks with an event handler run
+       their init_##() from there (xlockmore_event -> check_init), so their
+       first frame comes one draw sooner than if init waited for the first
+       draw; lisa and others that clear in init (MI_CLEARWINDOW defers the
+       clear and skips that draw) were a frame behind.  Send one too. */
+    if (rh->xsft->event_cb) {
+      XEvent e;
+      memset (&e, 0, sizeof(e));
+      e.xany.type = 28;   /* PropertyNotify, which jwxyz.h doesn't name */
+      rh->xsft->event_cb (rh->dpy, wnd, rh->closure, &e);
+    }
 
     if (get_boolean_resource (rh->dpy, "doFPS", "DoFPS")) {
       rh->fpst = fps_init (rh->dpy, wnd);
