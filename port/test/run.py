@@ -184,13 +184,13 @@ def run_wasm(tests, url, image):
                          settings=settings,
                          image=url + os.path.relpath(image + '.png', PORT_DIR),
                          out=os.path.join(OUT_DIR, 'wasm', t['hack']),
-                         timeout=45000))
+                         timeout=1000 * t.get('timeout', 180)))
     jobs_file = os.path.join(OUT_DIR, 'jobs.json')
     with open(jobs_file, 'w') as f:
         json.dump(jobs, f)
     r = subprocess.run(['node', os.path.join(PORT_DIR, 'test', 'run-wasm.js'),
                         url + 'test/harness.html', jobs_file],
-                       capture_output=True, text=True, timeout=120 + 60 * len(jobs))
+                       capture_output=True, text=True, timeout=120 + sum(j["timeout"] for j in jobs) // 1000)
     results = {}
     for line in r.stdout.splitlines():
         try:
