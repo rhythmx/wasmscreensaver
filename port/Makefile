@@ -219,6 +219,7 @@ LDFLAGS := $(LDOPT) \
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 CFLAGS_timetunnel := -include src/hackfix/timetunnel.h
+CFLAGS_sonar := -include src/hackfix/sonar.h
 
 # GL hacks compiled without HAVE_MOBILE, so they draw at their desktop
 # scale and detail as on native X11 (see src/hackfix/desktop.h).
