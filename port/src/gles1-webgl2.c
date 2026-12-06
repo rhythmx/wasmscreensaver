@@ -514,13 +514,16 @@ void glColor4f (GLfloat r, GLfloat g, GLfloat b, GLfloat a)
   S.color[0] = r; S.color[1] = g; S.color[2] = b; S.color[3] = a;
 }
 
-/* jwzgles_glBegin() doesn't reset the color it gives to vertices that come
-   before the first glColor inside glBegin/glEnd: they get the last such
-   color of an earlier glBegin (initially black), where GL gives them the
-   current color.  maze3d's ceiling (glColor3f (1,1,1) after its vertices)
-   was black on the first frame.  So start each immediate-mode glBegin by
-   passing the current color in as its first color: if no other glColor
-   follows, jwzgles' glEnd just sets the current color to itself.  Not
+/* jwzgles_glBegin() doesn't reset the color and normal it gives to
+   vertices that come before the first glColor / glNormal inside
+   glBegin/glEnd: they get the last such value of an earlier glBegin
+   (initially zero), where GL gives them the current one.  maze3d's ceiling
+   (glColor3f (1,1,1) after its vertices) was black on the first frame;
+   superquadrics (glNormal3f before glBegin, more inside) came out in
+   facets.  So start each immediate-mode glBegin by passing the current
+   color and normal in: if no others follow, jwzgles' glEnd just sets the
+   current ones to themselves.  (Not texture coordinates: a lone one makes
+   jwzgles_glEnd() call glTexCoord outside glBegin, which it rejects.)  Not
    inside glNewList, where the current color at replay time is unknown.
    (These are --wrap'ed in the Makefile: hacks reach them through
    jwzgles.h's macros, from other objects.) */
@@ -528,6 +531,7 @@ void __real_jwzgles_glBegin (int mode);
 void __real_jwzgles_glNewList (int id, int mode);
 void __real_jwzgles_glEndList (void);
 void jwzgles_glColor4fv (const GLfloat *);
+void jwzgles_glNormal3fv (const GLfloat *);
 static int compiling_list;
 
 void __wrap_jwzgles_glNewList (int id, int mode)
@@ -552,9 +556,11 @@ void __wrap_jwzgles_glBegin (int mode)
   ff_init();
   __real_jwzgles_glBegin (mode);
   if (!compiling_list) {
-    GLfloat c[4];
+    GLfloat c[4], n[3];
     memcpy (c, S.color, sizeof c);
+    memcpy (n, S.normal, sizeof n);
     jwzgles_glColor4fv (c);
+    jwzgles_glNormal3fv (n);
   }
 }
 
