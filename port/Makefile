@@ -217,6 +217,7 @@ LDFLAGS := $(LDOPT) \
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 CFLAGS_binaryring := -include src/hackfix/pixel-float.h
 CFLAGS_binaryhorizon := -include src/hackfix/pixel-float.h
+CFLAGS_cynosure := -include src/hackfix/x11-path.h
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags

@@ -39,8 +39,17 @@
  * with caps and joins (see miwideline.c).  jwxyz-gl.c draws them as
  * 1-pixel GL lines, or a bare parallelogram for a single segment.  Lines
  * with line_width >= 1 go to the X server's code here; its spans come
- * back through jwxyz_mi_fill_spans() and go out as rectangles.  Zero-width
- * lines stay with jwxyz-gl.c.
+ * back through jwxyz_mi_fill_spans() and go out as rectangles.
+ *
+ * Zero-width lines are GL lines in jwxyz-gl.c, which leave out the last
+ * pixel (jwxyz-gl.c adds it back only for XDrawLines) and break ties
+ * between two equally near pixels their own way.  X draws them with
+ * Bresenham's algorithm, as fb does it (fbbits.h POLYLINE / POLYSEGMENT,
+ * fbseg.c): ties go to the major axis in octants 2 to 5 (mi's default
+ * zero-line bias), the last point is drawn unless CapNotLast, and a
+ * closed polyline doesn't draw its first point twice.  That is done here,
+ * and the pixels go out through the vtable's DrawPoints, one GL point
+ * each.  euler2d and ccurve were off by a pixel at many line ends.
  *
  * XDrawArc(s), XFillArc(s)
  *
@@ -411,24 +420,125 @@ web_create_gc (Display *dpy, Drawable d, unsigned long mask, XGCValues *xgcv)
   return gc;
 }
 
-static int (*gl_draw_lines) (Display *, Drawable, GC, XPoint *, int, int);
-static int (*gl_draw_segments) (Display *, Drawable, GC, XSegment *, int);
+/* mi/miline.h: DEFAULTZEROLINEBIAS, OCTANT2 | OCTANT3 | OCTANT4 | OCTANT5,
+   indexed by octant bits XDECREASING 4, YDECREASING 2, YMAJOR 1. */
+#define ZERO_LINE_BIAS ((1 << 3) | (1 << 7) | (1 << 6) | (1 << 4))
+
+typedef struct {
+  XPoint *p;
+  int n, size;
+  int width, height;          /* drawable: points outside are dropped */
+} point_buf;
+
+static void
+zero_line (point_buf *b, int x1, int y1, int x2, int y2, Bool draw_last)
+{
+  int len = x2 - x1, e1 = y2 - y1, smaj = 1, smin = 1, octant = 0;
+  Bool ymajor = False;
+  if (len < 0) { len = -len; smaj = -1; octant |= 4; }
+  if (e1 < 0)  { e1 = -e1;   smin = -1; octant |= 2; }
+  if (len < e1) {
+    int t = len; len = e1; e1 = t;
+    t = smaj; smaj = smin; smin = t;
+    ymajor = True;
+    octant |= 1;
+  }
+  int e = -len;
+  e1 <<= 1;
+  int e3 = e << 1;
+  e -= (ZERO_LINE_BIAS >> octant) & 1;
+  if (draw_last) len++;
+
+  if (b->n + len > b->size) {
+    int size = (b->n + len) * 2;
+    XPoint *p = realloc (b->p, size * sizeof(*p));
+    if (!p) return;
+    b->p = p;
+    b->size = size;
+  }
+  int x = x1, y = y1;
+  while (len--) {
+    if (x >= 0 && y >= 0 && x < b->width && y < b->height) {
+      b->p[b->n].x = x;
+      b->p[b->n++].y = y;
+    }
+    if (ymajor) y += smaj; else x += smaj;
+    e += e1;
+    if (e >= 0) {
+      if (ymajor) x += smin; else y += smin;
+      e += e3;
+    }
+  }
+}
+
+static void
+zero_flush (Display *dpy, Drawable d, GC gc, point_buf *b)
+{
+  if (b->n)
+    JWXYZ_VTBL(dpy)->DrawPoints (dpy, d, gc, b->p, b->n, CoordModeOrigin);
+  free (b->p);
+}
+
+static void
+zero_polyline (Display *dpy, Drawable d, GC gc, XPoint *points, int count,
+               int mode)
+{
+  XGCValues *gcv = JWXYZ_VTBL(dpy)->gc_gcv (gc);
+  const XRectangle *frame = jwxyz_frame (d);
+  point_buf b = { NULL, 0, 0, frame->width, frame->height };
+  Bool cap = gcv->cap_style != CapNotLast;
+  if (count == 1) {            /* fb draws nothing for a lone point */
+    free (b.p);
+    return;
+  }
+  int x0 = points[0].x, y0 = points[0].y;
+  int x1 = x0, y1 = y0;
+  for (int i = 1; i < count; i++) {
+    int x2 = points[i].x, y2 = points[i].y;
+    if (mode == CoordModePrevious) { x2 += x1; y2 += y1; }
+    Bool last = (i == count - 1);
+    Bool draw_last = False;
+    if (last && cap) {
+      /* fbbits.h POLYLINE skips the last point of a closed polyline, but
+         only when both ends are inside the drawable; otherwise fbSegment
+         draws it. */
+      Bool inside = (x1 >= 0 && y1 >= 0 && x1 < b.width && y1 < b.height &&
+                     x2 >= 0 && y2 >= 0 && x2 < b.width && y2 < b.height);
+      draw_last = !(inside && x2 == x0 && y2 == y0);
+    }
+    zero_line (&b, x1, y1, x2, y2, draw_last);
+    x1 = x2;
+    y1 = y2;
+  }
+  zero_flush (dpy, d, gc, &b);
+}
 
 static int
 web_draw_lines (Display *dpy, Drawable d, GC gc, XPoint *points, int count,
                 int mode)
 {
+  if (count < 1)
+    return 0;
   if (JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width < 1)
-    return gl_draw_lines (dpy, d, gc, points, count, mode);
-  jwxyz_mi_wide_line (dpy, d, gc, points, count, mode);
+    zero_polyline (dpy, d, gc, points, count, mode);
+  else
+    jwxyz_mi_wide_line (dpy, d, gc, points, count, mode);
   return 0;
 }
 
 static int
 web_draw_segments (Display *dpy, Drawable d, GC gc, XSegment *segs, int count)
 {
-  if (JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width < 1)
-    return gl_draw_segments (dpy, d, gc, segs, count);
+  XGCValues *gcv = JWXYZ_VTBL(dpy)->gc_gcv (gc);
+  if (gcv->line_width < 1) {
+    const XRectangle *frame = jwxyz_frame (d);
+    point_buf b = { NULL, 0, 0, frame->width, frame->height };
+    for (int i = 0; i < count; i++)
+      zero_line (&b, segs[i].x1, segs[i].y1, segs[i].x2, segs[i].y2,
+                 gcv->cap_style != CapNotLast);
+    zero_flush (dpy, d, gc, &b);
+    return 0;
+  }
   /* As mi/mipolyseg.c: each segment is a two-point polyline. */
   for (int i = 0; i < count; i++) {
     XPoint p[2] = { { segs[i].x1, segs[i].y1 }, { segs[i].x2, segs[i].y2 } };
@@ -458,12 +568,6 @@ jwxyz_web_patch_vtable (Display *dpy)
     gl_create_gc = vtbl->CreateGC;
     vtbl->CreateGC = web_create_gc;
   }
-  if (vtbl->DrawLines != web_draw_lines) {
-    gl_draw_lines = vtbl->DrawLines;
-    vtbl->DrawLines = web_draw_lines;
-  }
-  if (vtbl->DrawSegments != web_draw_segments) {
-    gl_draw_segments = vtbl->DrawSegments;
-    vtbl->DrawSegments = web_draw_segments;
-  }
+  vtbl->DrawLines = web_draw_lines;
+  vtbl->DrawSegments = web_draw_segments;
 }
