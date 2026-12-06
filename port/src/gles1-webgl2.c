@@ -145,6 +145,9 @@
 
 /* Generic attribute locations used by the fixed-function shaders. */
 enum { A_POS, A_COLOR, A_NORMAL, A_TEX0, A_TEX1, A_COUNT };
+/* Only in wide-line draws (see draw_wide_lines): the line's other
+   endpoint, and which side of the line this corner is on. */
+enum { A_LOTHER = A_COUNT, A_LSIDE };
 
 /* WebGL entry points we intercept; see the file comment. */
 #define REAL(name) __real_##name
@@ -248,7 +251,7 @@ static struct {
   int active;                 /* glActiveTexture unit */
 
   GLboolean lighting, light_on[MAX_LIGHTS], color_material, normalize;
-  GLboolean two_side;
+  GLboolean two_side, line_smooth;
   GLfloat model_ambient[4];
   light lights[MAX_LIGHTS];
   material mat[2];            /* front, back */
@@ -263,6 +266,9 @@ static struct {
   GLboolean clip_on[MAX_CLIP];
   GLfloat clip_eq[MAX_CLIP][4];  /* eye space */
   GLfloat point_size;
+  GLfloat line_width;         /* as set; WebGL only draws 1 */
+  int wide;                   /* inside draw_wide_lines */
+  client_array lother, lside;
   GLboolean logic_on;
   GLenum logic_op;
 
@@ -338,6 +344,7 @@ ff_init (void)
   S.fog_end = 1;
   S.alpha_func = GL_ALWAYS;
   S.point_size = 1;
+  S.line_width = 1;
   S.logic_op = GL_COPY;
 }
 
@@ -801,6 +808,7 @@ ff_cap (GLenum cap)
   case GL_TEXTURE_1D:
   case GL_TEXTURE_2D:     return &S.units[S.active].tex2d;
   case GL_COLOR_LOGIC_OP: return &S.logic_on;
+  case GL_LINE_SMOOTH:    return &S.line_smooth;
   default: return NULL;
   }
 }
@@ -810,7 +818,7 @@ static int
 ignored_cap (GLenum cap)
 {
   switch (cap) {
-  case GL_POINT_SMOOTH: case GL_LINE_SMOOTH: case GL_POLYGON_SMOOTH:
+  case GL_POINT_SMOOTH: case GL_POLYGON_SMOOTH:
   case GL_MULTISAMPLE: case GL_SAMPLE_ALPHA_TO_ONE:
   case GL_POINT_SPRITE_OES: case GL_LINE_STIPPLE: case GL_POLYGON_STIPPLE:
   case GL_AUTO_NORMAL:
@@ -1021,8 +1029,10 @@ WRAP(glHint) (GLenum target, GLenum mode)
 void
 WRAP(glLineWidth) (GLfloat w)
 {
-  /* Browsers only support 1-pixel lines; WebGL errors on nothing, but keep
-     it explicit. */
+  /* Browsers only draw 1-pixel lines; wider ones are drawn as quads by
+     draw_wide_lines. */
+  ff_init();
+  S.line_width = w;
   REAL(glLineWidth) (w);
 }
 
@@ -1445,6 +1455,8 @@ enum {
   K_NORMALIZE  = 1u << 3,
   K_FLAT       = 1u << 4,
   K_POINTS     = 1u << 5,
+  K_WIDE       = 1u << 6,   /* lines expanded to quads */
+  K_SMOOTHL    = 1u << 7,   /* ... antialiased (GL_LINE_SMOOTH) */
   /* bits 8..15:  light mask */
   /* bits 16..17: fog mode (0 none, 1 linear, 2 exp, 3 exp2) */
   /* bits 18..20: alpha func (0 = no test) */
@@ -1493,6 +1505,7 @@ current_key (GLenum prim)
   if (S.color_material) k |= K_COLORMAT;
   if (S.shade_model == GL_FLAT) k |= K_FLAT;
   if (prim == GL_POINTS) k |= K_POINTS;
+  if (S.wide) k |= K_WIDE | (S.line_smooth ? K_SMOOTHL : 0);
   if (S.fog) {
     int f = S.fog_mode == GL_LINEAR ? 1 : S.fog_mode == GL_EXP2 ? 3 : 2;
     k |= (ff_key) f << 16;
@@ -1526,7 +1539,7 @@ struct program {
   GLint u_lamb[MAX_LIGHTS], u_ldif[MAX_LIGHTS], u_lspec[MAX_LIGHTS];
   GLint u_lpos[MAX_LIGHTS], u_lspot[MAX_LIGHTS], u_latt[MAX_LIGHTS];
   GLint u_fogc, u_fogp, u_aref, u_clip[MAX_CLIP];
-  GLint u_dst, u_dstorg;
+  GLint u_dst, u_dstorg, u_wide;
 };
 
 /* GLSL for the logic ops, GL_CLEAR (0x1500) to GL_SET (0x150F), on uvec4
@@ -1595,11 +1608,20 @@ build_program (ff_key k)
           "uniform mat4 u_mvp, u_mv;\nuniform mat3 u_nm;\n"
           "uniform float u_point;\n"
           "%sout vec4 v_color;\n", q);
+  if (k & K_WIDE)
+    sb_add (&v, "layout(location=%d) in vec4 a_lother;\n"
+            "layout(location=%d) in vec2 a_lside;\n"
+            "uniform vec3 u_wide;\n", A_LOTHER, A_LSIDE);
+
   if (two) sb_add (&v, "%sout vec4 v_bcolor;\n", q);
   sb_add (&f, "#version 300 es\nprecision highp float;\n"
           "%sin vec4 v_color;\n", q);
   if (two) sb_add (&f, "%sin vec4 v_bcolor;\n", q);
   sb_add (&f, "out vec4 o_color;\n");
+  if (k & K_SMOOTHL) {
+    sb_add (&v, "out vec4 v_lc;\n");
+    sb_add (&f, "in vec4 v_lc;\nuniform vec3 u_wide;\n");
+  }
 
   for (int u = 0; u < MAX_UNITS; u++) {
     if (!((k >> (32 + 8*u)) & 1)) continue;
@@ -1670,6 +1692,44 @@ build_program (ff_key k)
           "  vec4 eye = u_mv * a_pos;\n"
           "  gl_Position = u_mvp * a_pos;\n");
   if (points) sb_add (&v, "  gl_PointSize = u_point;\n");
+  if (k & K_SMOOTHL)
+    /* An antialiased line, as Mesa draws it (draw_pipe_aaline.c): a
+       rectangle around the segment, u_wide.x = width/2 + 0.5 (1 for
+       1-pixel lines) to each side and half a pixel past each end, whose
+       alpha is scaled by coverage = clamp(u_wide.x - |distance across|)
+       * clamp(length/2 + 0.5 - |distance along from the middle|).
+       a_lside: side (-1, +1), and which end (-1 first, +1 second).
+       v_lc carries (across, along, length/2 + 0.5) in pixels, times w,
+       and w: dividing by the interpolated w undoes the perspective
+       correction (GLSL ES has no noperspective). */
+    sb_add (&v,
+      "  {\n"
+      "    vec4 o = u_mvp * a_lother;\n"
+      "    vec2 d = (o.xy / o.w - gl_Position.xy / gl_Position.w)"
+      " * u_wide.yz;\n"
+      "    float len = length(d);\n"
+      "    vec2 u = len > 0.0 ? d / len : vec2(1.0, 0.0);\n"
+      "    vec2 n = vec2(-u.y, u.x) * -a_lside.y;\n"
+      "    vec2 off = n * a_lside.x * u_wide.x - u * 0.5;\n"
+      "    gl_Position.xy += off / u_wide.yz * gl_Position.w;\n"
+      "    float hl = len * 0.5 + 0.5;\n"
+      "    v_lc = vec4(a_lside.x * u_wide.x, a_lside.y * hl, hl, 1.0)"
+      " * gl_Position.w;\n"
+      "  }\n");
+  else if (k & K_WIDE)
+    /* A wide line as GL rasterizes it without antialiasing (GLES 1.1
+       section 3.4.2): the 1-pixel line swept along the minor axis, so
+       an x-major line is widened vertically.  u_wide: half the width in
+       pixels, and half the viewport size. */
+    sb_add (&v,
+      "  {\n"
+      "    vec4 o = u_mvp * a_lother;\n"
+      "    vec2 d = (o.xy / o.w - gl_Position.xy / gl_Position.w)"
+      " * u_wide.yz;\n"
+      "    vec2 off = abs(d.x) >= abs(d.y) ? vec2(0.0, u_wide.x / u_wide.z)\n"
+      "                                    : vec2(u_wide.x / u_wide.y, 0.0);\n"
+      "    gl_Position.xy += off * a_lside.x * gl_Position.w;\n"
+      "  }\n");
   if (lighting) {
     sb_add (&v, "  vec3 P = eye.xyz / eye.w;\n"
             "  vec3 N = u_nm * a_normal;\n");
@@ -1700,7 +1760,7 @@ build_program (ff_key k)
   sb_add (&f, "void main() {\n");
   for (int i = 0; i < MAX_CLIP; i++)
     if (clipmask & (1 << i)) sb_add (&f, "  if (v_clip%d < 0.0) discard;\n", i);
-  if (two)
+  if (two && !(k & K_WIDE))  /* lines are always front facing */
     sb_add (&f, "  vec4 c = gl_FrontFacing ? v_color : v_bcolor;\n");
   else
     sb_add (&f, "  vec4 c = v_color;\n");
@@ -1752,6 +1812,10 @@ build_program (ff_key k)
       sb_add (&f, "  float ff = exp(-pow(u_fogp.x * v_eyez, 2.0));\n");
     sb_add (&f, "  c.rgb = mix(u_fogc.rgb, c.rgb, clamp(ff, 0.0, 1.0));\n");
   }
+  if (k & K_SMOOTHL)
+    sb_add (&f, "  {\n    vec3 l = v_lc.xyz / v_lc.w;\n"
+            "    c.a *= clamp(u_wide.x - abs(l.x), 0.0, 1.0) *"
+            " clamp(l.z - abs(l.y), 0.0, 1.0);\n  }\n");
   if (afunc)
     sb_add (&f, "  { float a = c.a, r = u_aref; if (!(%s)) discard; }\n",
             afunc_glsl[afunc - 1]);
@@ -1800,7 +1864,7 @@ build_program (ff_key k)
   LOC (u_point, "u_point");
   LOC (u_model_amb, "u_model_amb");
   LOC (u_fogc, "u_fogc"); LOC (u_fogp, "u_fogp"); LOC (u_aref, "u_aref");
-  LOC (u_dst, "u_dst"); LOC (u_dstorg, "u_dstorg");
+  LOC (u_dst, "u_dst"); LOC (u_dstorg, "u_dstorg"); LOC (u_wide, "u_wide");
   char nm[32];
   for (int u = 0; u < MAX_UNITS; u++) {
     snprintf (nm, sizeof(nm), "u_tm%d", u);   LOC (u_tm[u], nm);
@@ -2076,7 +2140,18 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
   for (int u = 0; u < MAX_UNITS; u++)
     if (use_tex[u] && !S.texc[u].buffer)
       need += client_bytes (&S.texc[u], count);
+  if (S.wide)
+    need += client_bytes (&S.lother, count) + client_bytes (&S.lside, count);
   stream_reserve (need);
+  if (S.wide) {
+    GLint vp[4];
+    REAL(glGetIntegerv) (GL_VIEWPORT, vp);
+    GLfloat hw = !S.line_smooth ? S.line_width / 2
+               : S.line_width <= 1 ? 1 : S.line_width / 2 + 0.5f;
+    glUniform3f (p->u_wide, hw, vp[2] / 2.0f, vp[3] / 2.0f);
+    bind_array (A_LOTHER, &S.lother, first, count, 0);
+    bind_array (A_LSIDE, &S.lside, first, count, 0);
+  }
 
   if (S.vertex.enabled) bind_array (A_POS, &S.vertex, first, count, 0);
   else { glDisableVertexAttribArray (A_POS);
@@ -2140,6 +2215,156 @@ draw_quads (GLint first, GLsizei count)
   free (idx);
 }
 
+/* Wide lines.  WebGL only draws 1-pixel lines, so a line drawn wider
+   becomes a quad per segment: its four corners are copies of the two
+   endpoints' vertices, each also given the other endpoint's position
+   and its side and end (-1, +1), and the K_WIDE vertex shader moves the
+   corners apart along the line's minor axis by half the width.  Many GL
+   hacks draw wireframes and outlines with glLineWidth (gravitywell,
+   glplanet, handsy, cage, ...).  Antialiased lines (GL_LINE_SMOOTH, also
+   common: gravitywell, gflux, boing, ...) take the same path, whatever
+   their width, with K_SMOOTHL's coverage. */
+
+/* WebGL 2's getBufferSubData; Emscripten has it, gl3.h doesn't declare it. */
+void glGetBufferSubData (GLenum, GLintptr, GLsizeiptr, void *);
+
+static int
+wide_lines (GLenum mode)
+{
+  return (mode == GL_LINES || mode == GL_LINE_STRIP || mode == GL_LINE_LOOP)
+    && (S.line_width > 1 || S.line_smooth);
+}
+
+/* Elements [lo, hi] of array `a`, as a client pointer to element `lo`
+   with a's stride.  Buffer-backed arrays (jwzgles' display lists) are read
+   back into *owned. */
+static const char *
+fetch_array (const client_array *a, unsigned lo, unsigned hi, void **owned)
+{
+  int esize = a->size * type_size (a->type);
+  int stride = a->stride ? a->stride : esize;
+  *owned = NULL;
+  if (!a->buffer) return (const char *) a->ptr + (size_t) lo * stride;
+  GLsizeiptr bytes = (GLsizeiptr) (hi - lo) * stride + esize;
+  *owned = malloc (bytes);
+  REAL(glBindBuffer) (GL_ARRAY_BUFFER, a->buffer);
+  glGetBufferSubData (GL_ARRAY_BUFFER,
+                      (intptr_t) a->ptr + (intptr_t) lo * stride,
+                      bytes, *owned);
+  REAL(glBindBuffer) (GL_ARRAY_BUFFER, S.array_buffer);
+  return *owned;
+}
+
+/* Copies, for each corner, the element of `a` its vertex comes from
+   (src[corner]), into a packed client array. */
+static void
+gather_array (client_array *a, unsigned lo, unsigned hi,
+              const unsigned *src, GLsizei ncorners, void **mem)
+{
+  void *owned;
+  const char *base = fetch_array (a, lo, hi, &owned);
+  int esize = a->size * type_size (a->type);
+  int stride = a->stride ? a->stride : esize;
+  char *out = malloc ((size_t) ncorners * esize + 1);
+  for (GLsizei i = 0; i < ncorners; i++)
+    memcpy (out + (size_t) i * esize,
+            base + (size_t) (src[i] - lo) * stride, esize);
+  free (owned);
+  a->ptr = out;
+  a->stride = 0;
+  a->buffer = 0;
+  *mem = out;
+}
+
+/* `vi`: the n vertex indices of a GL_LINES, GL_LINE_STRIP or GL_LINE_LOOP
+   draw, in order. */
+static void
+draw_wide_lines (GLenum mode, const unsigned *vi, GLsizei n)
+{
+  GLsizei ns = mode == GL_LINES ? n / 2
+             : mode == GL_LINE_STRIP ? n - 1
+             : n >= 2 ? n : 0;
+  if (ns <= 0) return;
+
+  /* For each corner: its vertex, and the other endpoint's. */
+  unsigned *src = malloc ((size_t) ns * 8 * sizeof(unsigned));
+  unsigned *oth = src + (size_t) ns * 4;
+  unsigned lo = ~0u, hi = 0;
+  for (GLsizei s = 0; s < ns; s++) {
+    unsigned a = mode == GL_LINES ? vi[2*s] : vi[s];
+    unsigned b = mode == GL_LINES ? vi[2*s + 1] : vi[(s + 1) % n];
+    src[4*s] = src[4*s + 1] = a;  oth[4*s] = oth[4*s + 1] = b;
+    src[4*s + 2] = src[4*s + 3] = b;  oth[4*s + 2] = oth[4*s + 3] = a;
+    if (a < lo) lo = a;  if (a > hi) hi = a;
+    if (b < lo) lo = b;  if (b > hi) hi = b;
+  }
+
+  client_array save_v = S.vertex, save_c = S.color_a, save_n = S.normal_a;
+  client_array save_t[MAX_UNITS];
+  memcpy (save_t, S.texc, sizeof(save_t));
+  void *mem[4 + MAX_UNITS] = { 0 };
+  GLsizei nc = ns * 4;
+
+  if (S.vertex.enabled) {
+    S.lother = S.vertex;
+    gather_array (&S.lother, lo, hi, oth, nc, &mem[0]);
+    gather_array (&S.vertex, lo, hi, src, nc, &mem[1]);
+  } else {
+    S.lother = S.vertex;   /* constant attribute: no offset */
+  }
+  if (S.color_a.enabled)  gather_array (&S.color_a, lo, hi, src, nc, &mem[2]);
+  if (S.normal_a.enabled) gather_array (&S.normal_a, lo, hi, src, nc, &mem[3]);
+  for (int u = 0; u < MAX_UNITS; u++)
+    if (S.texc[u].enabled)
+      gather_array (&S.texc[u], lo, hi, src, nc, &mem[4 + u]);
+
+  GLfloat *side = malloc ((size_t) nc * 2 * sizeof(GLfloat));
+  for (GLsizei i = 0; i < nc; i++) {
+    side[2*i] = (i & 1) ? 1 : -1;        /* which side */
+    side[2*i + 1] = (i & 2) ? 1 : -1;    /* which end */
+  }
+  S.lside.enabled = GL_TRUE;
+  S.lside.size = 2; S.lside.type = GL_FLOAT; S.lside.stride = 0;
+  S.lside.buffer = 0; S.lside.ptr = side;
+
+  /* Corners a-, a+, b-, b+.  Both triangles end on b, the line's
+     provoking vertex for flat shading. */
+  GLuint *idx = malloc ((size_t) ns * 6 * sizeof(GLuint));
+  for (GLsizei s = 0; s < ns; s++) {
+    GLuint c = 4 * s, *o = idx + 6 * s;
+    o[0] = c; o[1] = c + 1; o[2] = c + 3;
+    o[3] = c; o[4] = c + 3; o[5] = c + 2;
+  }
+
+  /* Lines are never culled or polygon-offset; their quads must not be. */
+  GLenum poly_caps[2] = { GL_CULL_FACE, GL_POLYGON_OFFSET_FILL };
+  GLboolean poly_on[2];
+  for (int i = 0; i < 2; i++) {
+    char *st = real_cap_state (poly_caps[i]);
+    poly_on[i] = (st && *st) ? *st == 2 : REAL(glIsEnabled) (poly_caps[i]);
+    if (st) *st = poly_on[i] ? 2 : 1;
+    if (poly_on[i]) REAL(glDisable) (poly_caps[i]);
+  }
+
+  S.wide = 1;
+  if (S.vertex.enabled) draw_elements (GL_TRIANGLES, ns * 6, GL_UNSIGNED_INT,
+                                       idx, 1);
+  S.wide = 0;
+  for (int i = 0; i < 2; i++)
+    if (poly_on[i]) REAL(glEnable) (poly_caps[i]);
+  REAL(glBindVertexArray) (S.vao);
+  glDisableVertexAttribArray (A_LOTHER);
+  glDisableVertexAttribArray (A_LSIDE);
+  REAL(glBindVertexArray) (S.user_vao);
+
+  S.vertex = save_v; S.color_a = save_c; S.normal_a = save_n;
+  memcpy (S.texc, save_t, sizeof(save_t));
+  for (int i = 0; i < 4 + MAX_UNITS; i++) free (mem[i]);
+  free (side);
+  free (idx);
+  free (src);
+}
+
 void
 WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
 {
@@ -2151,6 +2376,13 @@ WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
   if (mode == GL_QUADS) { draw_quads (first, count); return; }
   if (mode == GL_QUAD_STRIP) { mode = GL_TRIANGLE_STRIP; count &= ~1; }
   if (mode == GL_POLYGON) mode = GL_TRIANGLE_FAN;
+  if (wide_lines (mode)) {
+    unsigned *vi = malloc ((size_t) count * sizeof(unsigned));
+    for (GLsizei i = 0; i < count; i++) vi[i] = first + i;
+    draw_wide_lines (mode, vi, count);
+    free (vi);
+    return;
+  }
   setup_draw (mode, first, count);
   REAL(glDrawArrays) (mode, 0, count);
   finish_draw ();
@@ -2184,6 +2416,17 @@ WRAP(glDrawElements) (GLenum mode, GLsizei count, GLenum type,
   }
   if (mode == GL_QUAD_STRIP) { mode = GL_TRIANGLE_STRIP; count &= ~1; }
   if (mode == GL_POLYGON) mode = GL_TRIANGLE_FAN;
+  if (wide_lines (mode) && !S.element_buffer) {
+    int isz = type_size (type);
+    unsigned *vi = malloc ((size_t) count * sizeof(unsigned));
+    for (GLsizei i = 0; i < count; i++)
+      vi[i] = (isz == 1) ? ((const uint8_t *) indices)[i]
+            : (isz == 2) ? ((const uint16_t *) indices)[i]
+            : ((const uint32_t *) indices)[i];
+    draw_wide_lines (mode, vi, count);
+    free (vi);
+    return;
+  }
   draw_elements (mode, count, type, indices, !S.element_buffer);
 }
 

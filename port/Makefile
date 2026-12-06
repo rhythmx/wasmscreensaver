@@ -97,6 +97,7 @@ COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
+  src/jwzgles-fixes.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -134,7 +135,7 @@ GL_COMMON_SRC := \
   $(UP)/hacks/glx/gllist.c \
   $(UP)/hacks/glx/glsl-utils.c \
   $(UP)/hacks/glx/triangle.c \
-  $(UP)/hacks/glx/gltrackball.c \
+  src/gltrackball.c \
   $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
   $(UP)/hacks/glx/rotator.c \
@@ -205,6 +206,8 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
+  -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glEnd,--wrap=jwzgles_glNewList \
+  -Wl,--wrap=jwzgles_glEndList,--wrap=jwzgles_glMaterialfv \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
@@ -212,6 +215,11 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+# GL hacks whose HAVE_MOBILE code only resizes the scene for phones.
+DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
+  esper glcells glplanet
+$(foreach h,$(DESKTOP_LAYOUT_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
