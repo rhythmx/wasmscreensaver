@@ -123,6 +123,14 @@
 #define GL_DECAL                   0x2101
 #define GL_ADD                     0x0104
 #define GL_COMBINE                 0x8570
+#define GL_S                       0x2000
+#define GL_T                       0x2001
+#define GL_TEXTURE_GEN_MODE        0x2500
+#define GL_OBJECT_PLANE            0x2501
+#define GL_EYE_PLANE               0x2502
+#define GL_EYE_LINEAR              0x2400
+#define GL_OBJECT_LINEAR           0x2401
+#define GL_SPHERE_MAP              0x2402
 #define GL_GENERATE_MIPMAP         0x8191
 #define GL_POINT_SIZE              0x0B11
 #define GL_CURRENT_COLOR           0x0B00
@@ -230,6 +238,10 @@ typedef struct {
   GLenum env_mode;
   GLfloat env_color[4];
   GLuint bound;               /* texture bound to TEXTURE_2D */
+  /* glTexGen, for s and t: on, mode, object and eye planes */
+  GLboolean gen_on[2];
+  GLenum gen_mode[2];
+  GLfloat gen_obj[2][4], gen_eye[2][4];
   mat4 stack[TEX_DEPTH];
   int depth;
 } tex_unit;
@@ -239,8 +251,12 @@ typedef struct {
    incomplete, and GL 1.x then draws as if texturing were off on that unit,
    where WebGL samples opaque black (atunnel generates 10 names, loads 6,
    and may start on an empty one: native draws it untextured). */
-typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap, has_image; }
-  tex_info;
+/* mip_filter: its GL_TEXTURE_MIN_FILTER uses mipmaps (GL's default does);
+   own_levels: the app has specified levels above 0 itself; mips_stale:
+   level 0 changed since the mipmaps were last built.  See maybe_mipmap. */
+typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap, has_image;
+                 GLboolean mip_filter, own_levels, mips_stale;
+                 GLfloat lod_bias; } tex_info;
 
 typedef struct program program;
 
@@ -353,6 +369,11 @@ ff_init (void)
   S.line_width = 1;
   S.cm_face = GL_FRONT_AND_BACK;
   S.cm_mode = GL_AMBIENT_AND_DIFFUSE;
+  for (int u = 0; u < MAX_UNITS; u++)
+    for (int c = 0; c < 2; c++) {
+      S.units[u].gen_mode[c] = GL_EYE_LINEAR;
+      S.units[u].gen_obj[c][c] = S.units[u].gen_eye[c][c] = 1;
+    }
   S.logic_op = GL_COPY;
 }
 
@@ -724,12 +745,23 @@ glAlphaFunc (GLenum func, GLfloat ref)
   S.gen++;
 }
 
+static int eye_plane (const GLfloat *eq, GLfloat *out);
+
 void
 glClipPlanef (GLenum plane, const GLfloat *eq)
 {
   ff_init();
   int i = plane - GL_CLIP_PLANE0;
   if (i < 0 || i >= MAX_CLIP) return;
+  if (eye_plane (eq, S.clip_eq[i])) S.gen++;
+}
+
+/* A plane given in object coordinates, in eye coordinates: eq times the
+   inverse of the modelview (clip planes, GL_EYE_PLANE).  0 if the
+   modelview is singular. */
+static int
+eye_plane (const GLfloat *eq, GLfloat *out)
+{
   /* Plane goes to eye space: eq * inverse(modelview).  Solve by
      transforming with the inverse transpose; for the rigid transforms
      hacks use, the inverse of the upper 3x3 is its transpose, so the
@@ -754,13 +786,43 @@ glClipPlanef (GLenum plane, const GLfloat *eq)
   inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
   inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
   det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
-  if (det == 0) return;
+  if (det == 0) return 0;
   for (int k = 0; k < 16; k++) inv[k] /= det;
   /* eq_eye = eq * inv  (row vector times matrix) */
   for (int c = 0; c < 4; c++)
-    S.clip_eq[i][c] = eq[0]*inv[c*4+0] + eq[1]*inv[c*4+1] +
-                      eq[2]*inv[c*4+2] + eq[3]*inv[c*4+3];
+    out[c] = eq[0]*inv[c*4+0] + eq[1]*inv[c*4+1] +
+             eq[2]*inv[c*4+2] + eq[3]*inv[c*4+3];
+  return 1;
+}
+
+/* Texture coordinate generation (glTexGen), which GLES 1 dropped:
+   GL_OBJECT_LINEAR, GL_EYE_LINEAR and GL_SPHERE_MAP for s and t, done in
+   the vertex shader (see build_program).  jwzgles.c only does
+   GL_OBJECT_LINEAR, on the CPU, and hacks skip their sphere-mapped
+   chrome under HAVE_JWZGLES; src/jwzgles-fixes.c routes jwzgles' glTexGen
+   and GL_TEXTURE_GEN_* here, and hackfix/texgen.h lets blocktube and
+   flyingtoasters take their desktop paths.  r and q are ignored. */
+void
+glTexGenfv (GLenum coord, GLenum pname, const GLfloat *p)
+{
+  ff_init();
+  int c = coord - GL_S;
+  if (c < 0 || c > 1) return;
+  tex_unit *u = &S.units[S.active];
+  switch (pname) {
+  case GL_TEXTURE_GEN_MODE: u->gen_mode[c] = (GLenum) p[0]; break;
+  case GL_OBJECT_PLANE: memcpy (u->gen_obj[c], p, 4 * sizeof(*p)); break;
+  case GL_EYE_PLANE:    eye_plane (p, u->gen_eye[c]); break;
+  default: return;
+  }
   S.gen++;
+}
+
+void
+glTexGeni (GLenum coord, GLenum pname, GLint v)
+{
+  GLfloat f = v;
+  glTexGenfv (coord, pname, &f);
 }
 
 void glPointSize (GLfloat s) { ff_init(); S.point_size = s; S.gen++; }
@@ -828,6 +890,8 @@ ff_cap (GLenum cap)
      (quasicrystal). */
   case GL_TEXTURE_1D:
   case GL_TEXTURE_2D:     return &S.units[S.active].tex2d;
+  case GL_TEXTURE_GEN_S:  return &S.units[S.active].gen_on[0];
+  case GL_TEXTURE_GEN_T:  return &S.units[S.active].gen_on[1];
   case GL_COLOR_LOGIC_OP: return &S.logic_on;
   case GL_LINE_SMOOTH:    return &S.line_smooth;
   default: return NULL;
@@ -843,7 +907,6 @@ ignored_cap (GLenum cap)
   case GL_MULTISAMPLE: case GL_SAMPLE_ALPHA_TO_ONE:
   case GL_POINT_SPRITE_OES: case GL_LINE_STIPPLE: case GL_POLYGON_STIPPLE:
   case GL_AUTO_NORMAL:
-  case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T:
   case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
     return 1;
   default:
@@ -1080,7 +1143,10 @@ tex_find (GLuint id, int create)
     S.textures = realloc (S.textures, S.textures_size * sizeof(*S.textures));
   }
   tex_info *t = &S.textures[S.ntextures++];
-  t->id = id; t->format = GL_RGBA; t->gen_mipmap = t->has_image = GL_FALSE;
+  t->id = id; t->format = GL_RGBA;
+  t->gen_mipmap = t->has_image = t->own_levels = t->mips_stale = GL_FALSE;
+  t->mip_filter = GL_TRUE;   /* GL_NEAREST_MIPMAP_LINEAR */
+  t->lod_bias = 0;
   return t;
 }
 
@@ -1185,12 +1251,47 @@ base_format (GLint internal)
   }
 }
 
+/* Mipmaps.  Hacks build them with gluBuild2DMipmaps, which jwzgles.c
+   reduces to level 0 only, also turning mipmapped minification filters
+   into plain ones ("We don't *really* implement mipmaps"; undone by
+   src/jwzgles-fixes.c).  Minified textures then sparkle instead of
+   averaging as on desktop (gibson's towers, texfont text, ...).  So a
+   texture whose minification filter wants mipmaps (GL's default filter
+   does: gibson never sets one) gets them generated from level 0, unless
+   the app supplies its own levels: lazily, before a fixed-function draw
+   samples it (build_stale_mipmaps), so that textures only GLSL hacks or
+   framebuffers use are left alone.  GL_GENERATE_MIPMAP builds them at
+   once, as GLES 1 does. */
 static void
 maybe_mipmap (GLenum target, GLint level)
 {
-  if (target != GL_TEXTURE_2D || level != 0) return;
-  tex_info *t = tex_find (S.units[S.active].bound, 0);
-  if (t && t->gen_mipmap) glGenerateMipmap (GL_TEXTURE_2D);
+  if (target != GL_TEXTURE_2D) return;
+  tex_info *t = tex_find (S.units[S.active].bound, level != 0);
+  if (!t) return;
+  if (level != 0) { t->own_levels = GL_TRUE; return; }
+  t->mips_stale = GL_TRUE;
+  if (t->gen_mipmap) {
+    glGenerateMipmap (GL_TEXTURE_2D);
+    t->mips_stale = GL_FALSE;
+  }
+}
+
+/* Before a fixed-function draw: build the mipmaps that the enabled units'
+   textures need (see maybe_mipmap). */
+static void
+build_stale_mipmaps (uint64_t k)   /* an ff_key */
+{
+  for (int u = 0; u < MAX_UNITS; u++) {
+    if (!((k >> (32 + 8*u)) & 1)) continue;
+    tex_info *t = tex_find (S.units[u].bound, 0);
+    if (!t || !t->mips_stale || !t->mip_filter || t->own_levels ||
+        !t->has_image)
+      continue;
+    REAL(glActiveTexture) (GL_TEXTURE0 + u);
+    glGenerateMipmap (GL_TEXTURE_2D);
+    REAL(glActiveTexture) (active_real);
+    t->mips_stale = GL_FALSE;
+  }
 }
 
 void
@@ -1326,14 +1427,44 @@ WRAP(glCopyTexSubImage2D) (GLenum target, GLint level, GLint xo, GLint yo,
   maybe_mipmap (target, level);
 }
 
+#define XSS_LIST_TEXGEN_ENABLE 0x7E70   /* shared with jwzgles-fixes.c */
+#define XSS_LIST_TEXGEN_MODE   0x7E71
+
 static int
 tex_param (GLenum target, GLenum pname, GLfloat v)
 {
   ff_init();
+  /* glTexGen state compiled into a jwzgles display list comes back as
+     glTexParameterf on these made-up targets: see src/jwzgles-fixes.c. */
+  if (target == XSS_LIST_TEXGEN_ENABLE) {
+    if (v) glEnable (pname); else glDisable (pname);
+    return 1;
+  }
+  if (target == XSS_LIST_TEXGEN_MODE) {
+    glTexGenfv (pname, GL_TEXTURE_GEN_MODE, &v);
+    return 1;
+  }
   tex_target_ready (target);
   if (pname == GL_GENERATE_MIPMAP) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->gen_mipmap = v != 0;
+    return 1;
+  }
+  /* GL_TEXTURE_LOD_BIAS (GL 1.4; WebGL has no such parameter): added to
+     the level of detail in the fragment shader.  texfont sets 0.25. */
+  if (pname == 0x8501 /* GL_TEXTURE_LOD_BIAS */) {
+    tex_find (S.units[S.active].bound, 1)->lod_bias = v;
+    return 1;
+  }
+  if (pname == GL_TEXTURE_MIN_FILTER && target == GL_TEXTURE_2D) {
+    tex_info *t = tex_find (S.units[S.active].bound, 1);
+    GLenum f = (GLenum) v;
+    GLboolean mip = (f == GL_NEAREST_MIPMAP_NEAREST ||
+                     f == GL_LINEAR_MIPMAP_NEAREST ||
+                     f == GL_NEAREST_MIPMAP_LINEAR ||
+                     f == GL_LINEAR_MIPMAP_LINEAR);
+    t->mip_filter = mip;
+    REAL(glTexParameteri) (target, pname, f);
     return 1;
   }
   if (pname == GL_TEXTURE_WRAP_S || pname == GL_TEXTURE_WRAP_T) {
@@ -1488,7 +1619,22 @@ enum {
   /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
   /* bits 40..47: unit 1 */
   /* bits 48..50: color material mode (cm_code); bit 51: front, 52: back */
+  /* bits 53..56: unit 0 texgen, 2 bits each for s and t (gen_code);
+     bits 57..60: unit 1 */
 };
+
+/* Texgen modes: 0 off, 1 object linear, 2 eye linear, 3 sphere map. */
+static int
+gen_code (const tex_unit *t, int c)
+{
+  if (!t->gen_on[c]) return 0;
+  switch (t->gen_mode[c]) {
+  case GL_OBJECT_LINEAR: return 1;
+  case GL_EYE_LINEAR:    return 2;
+  case GL_SPHERE_MAP:    return 3;
+  default:               return 0;
+  }
+}
 
 /* glColorMaterial modes, 0 being GL's default. */
 static int
@@ -1569,6 +1715,7 @@ current_key (GLenum prim)
     unsigned bits = 1 | (env_code (t->env_mode) << 1) |
                     (fmt_code (ti ? ti->format : GL_RGBA) << 4);
     k |= (ff_key) bits << (32 + 8*u);
+    k |= (ff_key) (gen_code (t, 0) | (gen_code (t, 1) << 2)) << (53 + 4*u);
   }
   return k;
 }
@@ -1578,6 +1725,7 @@ struct program {
   GLuint prog;
   unsigned gen;
   GLint u_mvp, u_mv, u_nm, u_tm[MAX_UNITS], u_tex[MAX_UNITS], u_envc[MAX_UNITS];
+  GLint u_tgo[MAX_UNITS], u_tge[MAX_UNITS], u_lodb[MAX_UNITS];
   GLint u_point, u_model_amb, u_mat[2][5];
   GLint u_lamb[MAX_LIGHTS], u_ldif[MAX_LIGHTS], u_lspec[MAX_LIGHTS];
   GLint u_lpos[MAX_LIGHTS], u_lspot[MAX_LIGHTS], u_latt[MAX_LIGHTS];
@@ -1669,8 +1817,10 @@ build_program (ff_key k)
   for (int u = 0; u < MAX_UNITS; u++) {
     if (!((k >> (32 + 8*u)) & 1)) continue;
     sb_add (&v, "uniform mat4 u_tm%d;\nout vec4 v_tex%d;\n", u, u);
+    if ((k >> (53 + 4*u)) & 15)
+      sb_add (&v, "uniform vec4 u_tgo%d[2], u_tge%d[2];\n", u, u);
     sb_add (&f, "uniform sampler2D u_tex%d;\nuniform vec4 u_envc%d;\n"
-            "in vec4 v_tex%d;\n", u, u, u);
+            "uniform float u_lodb%d;\nin vec4 v_tex%d;\n", u, u, u, u);
   }
   if (fog) {
     sb_add (&v, "out float v_eyez;\n");
@@ -1802,7 +1952,36 @@ build_program (ff_key k)
   }
   for (int u = 0; u < MAX_UNITS; u++)
     if ((k >> (32 + 8*u)) & 1)
-      sb_add (&v, "  v_tex%d = u_tm%d * a_tex%d;\n", u, u, u);
+    {
+      int gen = (k >> (53 + 4*u)) & 15;
+      if (!gen) {
+        sb_add (&v, "  v_tex%d = u_tm%d * a_tex%d;\n", u, u, u);
+        continue;
+      }
+      /* Generated s and t (glTexGen), then the texture matrix.  Sphere
+         map as GL 1.x section 2.11.4: from the reflection r of the eye
+         vector u off the eye normal n, m = 2 |r + (0, 0, 1)|. */
+      sb_add (&v, "  {\n    vec4 tc = a_tex%d;\n", u);
+      if ((gen & 3) == 3 || (gen >> 2) == 3)
+        /* The normal as lighting gets it: normalized only under
+           GL_NORMALIZE, as in Mesa. */
+        sb_add (&v, "    vec3 su = normalize(eye.xyz / eye.w);\n"
+                "    vec3 sn = %s(u_nm * a_normal);\n"
+                "    vec3 sr = su - 2.0 * dot(sn, su) * sn;\n"
+                "    float sm = 2.0 * length(sr + vec3(0.0, 0.0, 1.0));\n",
+                norm ? "normalize" : "");
+      for (int c = 0; c < 2; c++) {
+        int g = (gen >> (2*c)) & 3;
+        const char *comp = c ? "t" : "s";
+        if (g == 1)
+          sb_add (&v, "    tc.%s = dot(u_tgo%d[%d], a_pos);\n", comp, u, c);
+        else if (g == 2)
+          sb_add (&v, "    tc.%s = dot(u_tge%d[%d], eye);\n", comp, u, c);
+        else if (g == 3)
+          sb_add (&v, "    tc.%s = sr.%s / sm + 0.5;\n", comp, c ? "y" : "x");
+      }
+      sb_add (&v, "    v_tex%d = u_tm%d * tc;\n  }\n", u, u);
+    }
   if (fog) sb_add (&v, "  v_eyez = abs(eye.z / eye.w);\n");
   for (int i = 0; i < MAX_CLIP; i++)
     if (clipmask & (1 << i))
@@ -1821,8 +2000,9 @@ build_program (ff_key k)
     unsigned bits = (k >> (32 + 8*u)) & 0xFF;
     if (!(bits & 1)) continue;
     int env = (bits >> 1) & 7, fmt = (bits >> 4) & 7;
-    sb_add (&f, "  {\n    vec4 t = texture(u_tex%d, v_tex%d.xy / v_tex%d.w);\n",
-            u, u, u);
+    sb_add (&f, "  {\n    vec4 t = texture(u_tex%d, v_tex%d.xy / v_tex%d.w,"
+            " u_lodb%d);\n",
+            u, u, u, u);
     /* GLES 1.1 spec, tables 3.15 and 3.16.  fmt: 1 A, 2 L, 3 LA, 4 RGB,
        5 RGBA.  Sampling L gives (L,L,L,1); A gives (0,0,0,A). */
     int has_rgb = fmt != 1, has_a = fmt == 1 || fmt == 3 || fmt == 5;
@@ -1923,6 +2103,9 @@ build_program (ff_key k)
     snprintf (nm, sizeof(nm), "u_tm%d", u);   LOC (u_tm[u], nm);
     snprintf (nm, sizeof(nm), "u_tex%d", u);  LOC (u_tex[u], nm);
     snprintf (nm, sizeof(nm), "u_envc%d", u); LOC (u_envc[u], nm);
+    snprintf (nm, sizeof(nm), "u_tgo%d", u);  LOC (u_tgo[u], nm);
+    snprintf (nm, sizeof(nm), "u_tge%d", u);  LOC (u_tge[u], nm);
+    snprintf (nm, sizeof(nm), "u_lodb%d", u); LOC (u_lodb[u], nm);
   }
   pr->u_mat[0][0] = glGetUniformLocation (p, "u_mat0");
   pr->u_mat[1][0] = glGetUniformLocation (p, "u_mat1");
@@ -1993,6 +2176,12 @@ upload_uniforms (program *p)
     glUniformMatrix4fv (p->u_tm[u], 1, GL_FALSE, t->stack[t->depth].m);
     glUniform1i (p->u_tex[u], u);
     glUniform4fv (p->u_envc[u], 1, t->env_color);
+    if (p->u_tgo[u] >= 0) glUniform4fv (p->u_tgo[u], 2, t->gen_obj[0]);
+    if (p->u_lodb[u] >= 0) {
+      tex_info *ti = tex_find (t->bound, 0);
+      glUniform1f (p->u_lodb[u], ti ? ti->lod_bias : 0);
+    }
+    if (p->u_tge[u] >= 0) glUniform4fv (p->u_tge[u], 2, t->gen_eye[0]);
   }
 
   if (p->key & K_LIGHTING) {
@@ -2176,6 +2365,7 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
   REAL(glBindVertexArray) (S.vao);
 
   program *p = get_program (current_key (mode));
+  build_stale_mipmaps (p->key);
   if (S.current_program != p->prog) {
     REAL(glUseProgram) (p->prog);
     S.current_program = p->prog;
@@ -2183,7 +2373,8 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
   upload_uniforms (p);
   if (p->u_dst >= 0) setup_logic_op (p);
 
-  int use_normal = S.normal_a.enabled && (p->key & K_LIGHTING);
+  int use_normal = S.normal_a.enabled &&
+    ((p->key & K_LIGHTING) || (p->key >> 53) & 0xFF);  /* or texgen */
   int use_tex[MAX_UNITS];
   for (int u = 0; u < MAX_UNITS; u++)
     use_tex[u] = S.texc[u].enabled && ((p->key >> (32 + 8*u)) & 1);

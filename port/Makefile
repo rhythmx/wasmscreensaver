@@ -200,7 +200,9 @@ XFT_WRAPS := XftNameParse
 
 JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
   jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current \
-  jwzgles_glColorMaterial
+  jwzgles_glColorMaterial jwzgles_glTexGenfv jwzgles_glTexGeni \
+  jwzgles_glEnable jwzgles_glDisable jwzgles_glTexParameterf \
+  jwzgles_glTexParameteri
 
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
@@ -228,6 +230,10 @@ DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
   esper glcells glplanet
 $(foreach h,$(DESKTOP_LAYOUT_HACKS),\
   $(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
+# GL hacks that skip sphere-mapped textures under HAVE_JWZGLES.
+TEXGEN_HACKS := blocktube flyingtoasters
+$(foreach h,$(TEXGEN_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/texgen.h))
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags

@@ -39,6 +39,21 @@
    never calls glColor outside glBegin then drew black: atunnel, unlit.
    Set it the first time each state is made current.
 
+   glTexGen.  jwzgles generates GL_OBJECT_LINEAR coordinates on the CPU
+   only, and asserts on GL_SPHERE_MAP.  Our emulation does all three in
+   its shaders (see glTexGenfv there), so glTexGen goes to both (jwzgles
+   applies it at once, never in a list, so its own copy stays in step)
+   and glEnable/glDisable(GL_TEXTURE_GEN_*) go to ours only, so that
+   jwzgles never generates them itself.  Inside a display list (where
+   flyingtoasters sets up its sphere-mapped chrome) jwzgles can only
+   record its own functions; glTexParameterf is one that reaches our
+   emulation when replayed, so the enable or mode is recorded as that,
+   on a made-up target that gles1-webgl2.c's tex_param picks out.
+
+   Mipmaps.  jwzgles turns mipmapped minification filters into plain
+   ones, since its gluBuild2DMipmaps only makes level 0.  Our emulation
+   builds the mipmaps (see maybe_mipmap there), so pass the filter on.
+
    glColorMaterial.  jwzgles ignores it (GLES 1 color material always
    tracks ambient and diffuse); our emulation implements it, so pass it
    on. */
@@ -51,6 +66,16 @@ void jwzgles_glGetFloatv (GLenum pname, GLfloat *params);
 void jwzgles_glColor4fv (const GLfloat *v);
 void glMaterialfv (GLenum face, GLenum pname, const GLfloat *v);  /* ours */
 void glColorMaterial (GLenum face, GLenum mode);                  /* ours */
+void glTexGenfv (GLenum coord, GLenum pname, const GLfloat *v);   /* ours */
+void glEnable (GLenum cap);                                       /* ours */
+void glDisable (GLenum cap);                                      /* ours */
+void __real_jwzgles_glTexGenfv (GLenum, GLenum, const GLfloat *);
+void __real_jwzgles_glTexGeni (GLenum, GLenum, int);
+void __real_jwzgles_glEnable (GLenum);
+void __real_jwzgles_glTexParameterf (GLenum, GLenum, GLfloat);
+void __real_jwzgles_glTexParameteri (GLenum, GLenum, GLenum);
+void glTexParameterf (GLenum, GLenum, GLfloat);                   /* ours */
+void __real_jwzgles_glDisable (GLenum);
 
 void
 __wrap_jwzgles_glColorMaterial (GLenum face, GLenum mode)
@@ -119,8 +144,84 @@ __wrap_jwzgles_glEnd (void)
 void
 __wrap_jwzgles_glMaterialfv (GLenum face, GLenum pname, const GLfloat *v)
 {
-  if (compiling_list || in_begin)
+  if (compiling_list)
     __real_jwzgles_glMaterialfv (face, pname, v);
-  else
+  else if (in_begin) {
+    /* jwzgles makes it this vertex's color; in GL it also sets the
+       material for everything after (antinspect's ground triangles). */
+    __real_jwzgles_glMaterialfv (face, pname, v);
     glMaterialfv (face, pname, v);
+  } else
+    glMaterialfv (face, pname, v);
+}
+
+#define GL_TEXTURE_GEN_S     0x0C60
+#define GL_TEXTURE_GEN_Q     0x0C63
+#define GL_TEXTURE_GEN_MODE  0x2500
+#define GL_TEXTURE_1D        0x0DE0
+#define GL_TEXTURE_2D        0x0DE1
+#define GL_TEXTURE_MIN_FILTER 0x2801
+#define XSS_LIST_TEXGEN_ENABLE 0x7E70   /* shared with gles1-webgl2.c */
+#define XSS_LIST_TEXGEN_MODE   0x7E71
+
+void
+__wrap_jwzgles_glTexGenfv (GLenum coord, GLenum pname, const GLfloat *v)
+{
+  __real_jwzgles_glTexGenfv (coord, pname, v);
+  if (compiling_list && pname == GL_TEXTURE_GEN_MODE)
+    __real_jwzgles_glTexParameterf (XSS_LIST_TEXGEN_MODE, coord, v[0]);
+  else
+    glTexGenfv (coord, pname, v);
+}
+
+void
+__wrap_jwzgles_glTexGeni (GLenum coord, GLenum pname, int v)
+{
+  GLfloat f = v;
+  __wrap_jwzgles_glTexGenfv (coord, pname, &f);
+}
+
+static void
+texgen_enable (GLenum cap, int on)
+{
+  if (compiling_list)
+    __real_jwzgles_glTexParameterf (XSS_LIST_TEXGEN_ENABLE, cap, on);
+  else if (on)
+    glEnable (cap);
+  else
+    glDisable (cap);
+}
+
+void
+__wrap_jwzgles_glEnable (GLenum cap)
+{
+  if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q)
+    texgen_enable (cap, 1);
+  else
+    __real_jwzgles_glEnable (cap);
+}
+
+void
+__wrap_jwzgles_glDisable (GLenum cap)
+{
+  if (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q)
+    texgen_enable (cap, 0);
+  else
+    __real_jwzgles_glDisable (cap);
+}
+
+void
+__wrap_jwzgles_glTexParameterf (GLenum target, GLenum pname, GLfloat v)
+{
+  if (pname == GL_TEXTURE_MIN_FILTER && !compiling_list)
+    glTexParameterf (target == GL_TEXTURE_1D ? GL_TEXTURE_2D : target,
+                     pname, v);
+  else
+    __real_jwzgles_glTexParameterf (target, pname, v);
+}
+
+void
+__wrap_jwzgles_glTexParameteri (GLenum target, GLenum pname, GLenum v)
+{
+  __wrap_jwzgles_glTexParameterf (target, pname, v);
 }

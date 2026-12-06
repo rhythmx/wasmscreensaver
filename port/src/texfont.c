@@ -17,19 +17,13 @@
       under HAVE_JWZGLES it turns mipmaps off ("wasteful for no benefit"),
       so text shrunk on screen (gibson's towers, ...) sparkles instead of
       fading to grey.  HAVE_JWZGLES must stay (GL_INTENSITY, polygon
-      modes), so instead build the mipmaps after each glyph upload and
-      ask for the mipmapped minification filter. */
+      modes), so instead ask for the mipmapped minification filter; the
+      GLES 1 emulation then builds the mipmaps (gles1-webgl2.c,
+      maybe_mipmap).  Also define GL_TEXTURE_LOD_BIAS, which GLES lacks,
+      so texfont sets its desktop bias of 0.25 (the emulation implements
+      it). */
 #include "screenhackI.h"
 #undef HAVE_ANDROID
-
-static void
-texfont_tex_image_2d (GLenum target, GLint level, GLint iformat,
-                      GLsizei w, GLsizei h, GLint border, GLenum format,
-                      GLenum type, const void *data)
-{
-  glTexImage2D (target, level, iformat, w, h, border, format, type, data);
-  if (level == 0) glGenerateMipmap (target);
-}
 
 static void
 texfont_tex_parameteri (GLenum target, GLenum pname, GLint v)
@@ -39,8 +33,9 @@ texfont_tex_parameteri (GLenum target, GLenum pname, GLint v)
   glTexParameteri (target, pname, v);
 }
 
-#undef glTexImage2D
-#define glTexImage2D texfont_tex_image_2d
 #undef glTexParameteri
 #define glTexParameteri texfont_tex_parameteri
+#ifndef GL_TEXTURE_LOD_BIAS
+# define GL_TEXTURE_LOD_BIAS 0x8501
+#endif
 #include "hacks/glx/texfont.c"
