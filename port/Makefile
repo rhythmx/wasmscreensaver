@@ -242,7 +242,13 @@ CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 # them).
 NATIVE_DBUF_HACKS := hypercube lisa nerverot
 $(foreach h,$(NATIVE_DBUF_HACKS),$(eval SED_$(h) += src/hackfix/native-dbuf.sed))
-SED_maze := src/hackfix/maze.sed
+# android-clipmask.sed: upstream turns clip masks off on Android; they work
+# here, and without them sprites are drawn as solid rectangles.
+ANDROID_CLIPMASK_HACKS := maze noseguy
+$(foreach h,$(ANDROID_CLIPMASK_HACKS),$(eval SED_$(h) += src/hackfix/android-clipmask.sed))
+# One-off edits, explained in each script.
+SED_maze += src/hackfix/maze.sed
+SED_t3d += src/hackfix/t3d.sed
 
 define sed_rule
 $(OBJ)/patched/$(1).c: $(UP)/hacks/$(1).c $(SED_$(1))
