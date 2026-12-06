@@ -193,6 +193,10 @@ STACK_SIZE := 1MB
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
+# Upstream jwzgles.c functions fixed by src/jwzgles-fixes.c.
+JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
+  jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current
+
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
   -sEXPORT_ES6=1 \
@@ -206,8 +210,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
-  -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glEnd,--wrap=jwzgles_glNewList \
-  -Wl,--wrap=jwzgles_glEndList,--wrap=jwzgles_glMaterialfv \
+  -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js

@@ -235,7 +235,12 @@ typedef struct {
 } tex_unit;
 
 /* Per-texture info we need for texture environments and mipmaps. */
-typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap; } tex_info;
+/* has_image: level 0 has been specified.  A texture without one is
+   incomplete, and GL 1.x then draws as if texturing were off on that unit,
+   where WebGL samples opaque black (atunnel generates 10 names, loads 6,
+   and may start on an empty one: native draws it untextured). */
+typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap, has_image; }
+  tex_info;
 
 typedef struct program program;
 
@@ -1059,7 +1064,7 @@ tex_find (GLuint id, int create)
     S.textures = realloc (S.textures, S.textures_size * sizeof(*S.textures));
   }
   tex_info *t = &S.textures[S.ntextures++];
-  t->id = id; t->format = GL_RGBA; t->gen_mipmap = GL_FALSE;
+  t->id = id; t->format = GL_RGBA; t->gen_mipmap = t->has_image = GL_FALSE;
   return t;
 }
 
@@ -1189,6 +1194,7 @@ WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
+    t->has_image = w > 0 && h > 0;
   }
   /* Byte data in a GLES 1 format gets the matching unsized internal
      format; anything else (GL_R8 with GL_RED from GLSL hacks, float
@@ -1281,6 +1287,7 @@ WRAP(glCopyTexImage2D) (GLenum target, GLint level, GLenum internal,
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
+    t->has_image = w > 0 && h > 0;
   }
   /* From the RGB default framebuffer, alpha would be 1 anyway. */
   GLenum copy_fmt = base;
@@ -1523,6 +1530,7 @@ current_key (GLenum prim)
     tex_info *ti = tex_find (t->bound, 0);
     /* Texture 0 counts once it has an image (see default_tex). */
     if (!t->bound && !(default_live[u] && ti)) continue;
+    if (!ti || !ti->has_image) continue;   /* incomplete: see tex_info */
     unsigned bits = 1 | (env_code (t->env_mode) << 1) |
                     (fmt_code (ti ? ti->format : GL_RGBA) << 4);
     k |= (ff_key) bits << (32 + 8*u);
@@ -1907,7 +1915,11 @@ upload_uniforms (program *p)
   mat_mul (mvp, S.proj[S.proj_depth].m, mv);
   glUniformMatrix4fv (p->u_mvp, 1, GL_FALSE, mvp);
   glUniformMatrix4fv (p->u_mv, 1, GL_FALSE, mv);
-  if (p->u_point >= 0) glUniform1f (p->u_point, S.point_size);
+  /* Aliased points are drawn at a whole-pixel size: GL rounds the size
+     to the nearest integer, and Mesa (llvmpipe) rounds halves down, so
+     cubicgrid's 2.5 draws 2x2 dots, not a mix of 2s and 3s. */
+  if (p->u_point >= 0)
+    glUniform1f (p->u_point, fmaxf (1, ceilf (S.point_size - 0.5f)));
 
   if (p->u_nm >= 0) {
     /* Normal matrix: inverse transpose of the upper 3x3 of the modelview,

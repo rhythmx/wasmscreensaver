@@ -31,7 +31,13 @@
    color, and COLOR_MATERIAL then stayed on for every later glColor.  Our
    GLES 1 emulation (gles1-webgl2.c) keeps materials as GL does, so
    immediate-mode calls go straight to it.  Calls recorded in display
-   lists still go through jwzgles when the list is replayed. */
+   lists still go through jwzgles when the list is replayed.
+
+   The initial current color.  jwzgles keeps its own copy of the current
+   color (what the glBegin fix above reads), in a calloc'ed state, so it
+   starts out as (0, 0, 0, 0) instead of GL's (1, 1, 1, 1).  A hack that
+   never calls glColor outside glBegin then drew black: atunnel, unlit.
+   Set it the first time each state is made current. */
 
 #define GL_CURRENT_COLOR 0x0B00
 typedef float GLfloat;
@@ -48,7 +54,23 @@ void __real_jwzgles_glMaterialfv (GLenum face, GLenum pname,
 void __real_jwzgles_glNewList (int id, int mode);
 void __real_jwzgles_glEndList (void);
 
+void __real_jwzgles_make_current (void *state);
+
 static int compiling_list, in_begin;
+
+void
+__wrap_jwzgles_make_current (void *state)
+{
+  static void *seen[16];
+  static int nseen;
+  __real_jwzgles_make_current (state);
+  if (!state) return;
+  for (int i = 0; i < nseen; i++)
+    if (seen[i] == state) return;
+  if (nseen < 16) seen[nseen++] = state;
+  static const GLfloat white[4] = { 1, 1, 1, 1 };
+  jwzgles_glColor4fv (white);
+}
 
 void
 __wrap_jwzgles_glNewList (int id, int mode)
