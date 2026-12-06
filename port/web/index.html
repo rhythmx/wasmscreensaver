@@ -28,9 +28,9 @@
     remember: true,   // keep settings changes in localStorage
     // Pictures for hacks that use them (decayscreen, glslideshow, ...).
     images: {
-      gallery: q.get('gallery') || 'test-images/gallery.json',
+      gallery: q.get('gallery') || 'gallery/gallery.json',
       screenshot: q.get('screenshot') ?? 'ask',
-      fallback: 'test-images/bars.jpg',
+      fallback: 'gallery/wino.jpg',
     },
   };
   if (config.images.screenshot === 'false') config.images.screenshot = false;
