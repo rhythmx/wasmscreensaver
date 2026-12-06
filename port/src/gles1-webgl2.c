@@ -232,7 +232,11 @@ typedef struct {
 } tex_unit;
 
 /* Per-texture info we need for texture environments and mipmaps. */
-typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap; } tex_info;
+/* has_image: level 0 has been defined.  A texture without one is
+   incomplete, and GL then acts as if texturing were off on that unit
+   (see current_key). */
+typedef struct { GLuint id; GLenum format; GLboolean gen_mipmap, has_image; }
+  tex_info;
 
 typedef struct program program;
 
@@ -248,6 +252,10 @@ static struct {
   int active;                 /* glActiveTexture unit */
 
   GLboolean lighting, light_on[MAX_LIGHTS], color_material, normalize;
+  /* See jwzgles_material_quirk(). */
+  GLboolean cm_auto;          /* color_material is only jwzgles' doing */
+  int cm_seq;                 /* progress through its call sequence */
+  GLfloat cm_prev_color[4];
   GLboolean two_side;
   GLfloat model_ambient[4];
   light lights[MAX_LIGHTS];
@@ -498,7 +506,11 @@ glFrustumf (GLfloat l, GLfloat r, GLfloat b, GLfloat t, GLfloat n, GLfloat f)
  */
 
 void glColor4f (GLfloat r, GLfloat g, GLfloat b, GLfloat a)
-{ ff_init(); S.color[0] = r; S.color[1] = g; S.color[2] = b; S.color[3] = a; }
+{
+  ff_init();
+  S.cm_seq = (S.cm_seq == 1) ? 2 : 0;   /* see jwzgles_material_quirk() */
+  S.color[0] = r; S.color[1] = g; S.color[2] = b; S.color[3] = a;
+}
 
 void glColor4ub (GLubyte r, GLubyte g, GLubyte b, GLubyte a)
 { glColor4f (r/255.0f, g/255.0f, b/255.0f, a/255.0f); }
@@ -642,10 +654,36 @@ glLightModelfv (GLenum pname, const GLfloat *p)
 void glLightModelf (GLenum pname, GLfloat v)
 { GLfloat p[4] = { v, 0, 0, 0 }; glLightModelfv (pname, p); }
 
+/* jwzgles_glMaterialfv(), outside glBegin, turns a front ambient or
+   diffuse material into glEnable (GL_COLOR_MATERIAL) + glColor4f (that
+   color) before passing the call on, so that the color reaches display
+   lists that carry vertex colors.  With GL_COLOR_MATERIAL on, ambient and
+   diffuse then both follow the last such color, and lament, kallisti, ...
+   (separate GL_AMBIENT and GL_DIFFUSE) came out much too bright.  We
+   implement glMaterial for real, so spot that exact call sequence here
+   and undo its effect: the material stands, the current color goes back,
+   and GL_COLOR_MATERIAL counts only for draws with a color array (the
+   per-vertex colors jwzgles makes from glMaterial inside glBegin). */
+static void
+jwzgles_material_quirk (GLenum face, GLenum pname, const GLfloat *p)
+{
+  int seq = S.cm_seq;
+  S.cm_seq = 0;
+  if (seq != 2 || face != GL_FRONT_AND_BACK ||
+      !(pname == GL_AMBIENT || pname == GL_DIFFUSE ||
+        pname == GL_AMBIENT_AND_DIFFUSE) ||
+      memcmp (S.color, p, sizeof (S.color)))
+    return;
+  S.cm_auto = GL_TRUE;
+  copy4 (S.color, S.cm_prev_color);
+  S.gen++;
+}
+
 void
 glMaterialfv (GLenum face, GLenum pname, const GLfloat *p)
 {
   ff_init();
+  jwzgles_material_quirk (face, pname, p);
   for (int f = 0; f < 2; f++) {
     if (f == 0 && face == GL_BACK) continue;
     if (f == 1 && face == GL_FRONT) continue;
@@ -841,6 +879,15 @@ real_cap_state (GLenum cap)
 void
 WRAP(glEnable) (GLenum cap)
 {
+  if (cap == GL_COLOR_MATERIAL) {     /* see jwzgles_material_quirk() */
+    ff_init();
+    if (!S.color_material || S.cm_auto) {
+      S.cm_seq = 1;
+      copy4 (S.cm_prev_color, S.color);
+    }
+    S.cm_auto = GL_FALSE;
+    S.gen++;
+  }
   GLboolean *b = ff_cap (cap);
   if (b) { if (!*b) { *b = GL_TRUE; S.gen++; } return; }
   if (ignored_cap (cap)) return;
@@ -853,6 +900,7 @@ WRAP(glEnable) (GLenum cap)
 void
 WRAP(glDisable) (GLenum cap)
 {
+  if (cap == GL_COLOR_MATERIAL) S.cm_auto = GL_FALSE;
   GLboolean *b = ff_cap (cap);
   if (b) { if (*b) { *b = GL_FALSE; S.gen++; } return; }
   if (ignored_cap (cap)) return;
@@ -1050,6 +1098,7 @@ tex_find (GLuint id, int create)
   }
   tex_info *t = &S.textures[S.ntextures++];
   t->id = id; t->format = GL_RGBA; t->gen_mipmap = GL_FALSE;
+  t->has_image = GL_FALSE;
   return t;
 }
 
@@ -1179,6 +1228,7 @@ WRAP(glTexImage2D) (GLenum target, GLint level, GLint internal,
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
+    t->has_image = w > 0 && h > 0;
   }
   /* Byte data in a GLES 1 format gets the matching unsized internal
      format; anything else (GL_R8 with GL_RED from GLSL hacks, float
@@ -1271,6 +1321,7 @@ WRAP(glCopyTexImage2D) (GLenum target, GLint level, GLenum internal,
   if (target == GL_TEXTURE_2D && level == 0) {
     tex_info *t = tex_find (S.units[S.active].bound, 1);
     t->format = base;
+    t->has_image = w > 0 && h > 0;
   }
   /* From the RGB default framebuffer, alpha would be 1 anyway. */
   GLenum copy_fmt = base;
@@ -1490,7 +1541,8 @@ current_key (GLenum prim)
     for (int i = 0; i < MAX_LIGHTS; i++) if (S.light_on[i]) mask |= 1u << i;
     k |= (ff_key) mask << 8;
   }
-  if (S.color_material) k |= K_COLORMAT;
+  if (S.color_material && (!S.cm_auto || S.color_a.enabled))
+    k |= K_COLORMAT;
   if (S.shade_model == GL_FLAT) k |= K_FLAT;
   if (prim == GL_POINTS) k |= K_POINTS;
   if (S.fog) {
@@ -1508,8 +1560,15 @@ current_key (GLenum prim)
     tex_unit *t = &S.units[u];
     if (!t->tex2d) continue;
     tex_info *ti = tex_find (t->bound, 0);
-    /* Texture 0 counts once it has an image (see default_tex). */
-    if (!t->bound && !(default_live[u] && ti)) continue;
+    /* GL (1.x, ES 1.1): a unit whose texture is incomplete is as if
+       disabled.  WebGL would sample (0,0,0,1) instead, turning whatever
+       is drawn black: texfont.c leaves GL_TEXTURE_2D on with a texture
+       that has no image yet bound, and molecule's atoms then vanished.
+       Only the "no image at all" case is tracked; jwzgles already turns
+       mipmap filters off for its single-level gluBuild2DMipmaps.
+       Texture 0 counts once it has an image (see default_tex). */
+    if (!ti || !ti->has_image) continue;
+    if (!t->bound && !default_live[u]) continue;
     unsigned bits = 1 | (env_code (t->env_mode) << 1) |
                     (fmt_code (ti ? ti->format : GL_RGBA) << 4);
     k |= (ff_key) bits << (32 + 8*u);
@@ -1642,7 +1701,10 @@ build_program (ff_key k)
         "    vec3 L; float att = 1.0;\n"
         "    if (lp.w == 0.0) { L = normalize(lp.xyz); }\n"
         "    else {\n"
-        "      vec3 d = lp.xyz - P; float dist = length(d); L = d / dist;\n"
+        /* A positional light is the point lp.xyz / lp.w: menger and
+           others give w = 0.1, i.e. ten times farther out. */
+        "      vec3 d = lp.xyz / lp.w - P; float dist = length(d);\n"
+        "      L = d / dist;\n"
         "      vec4 a = u_latt[%d];\n"
         "      att = 1.0 / max(a.x + a.y*dist + a.z*dist*dist, 1e-6);\n"
         "      vec4 sp = u_lspot[%d];\n"
@@ -2054,6 +2116,7 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
   }
   REAL(glBindVertexArray) (S.vao);
 
+  S.cm_seq = 0;
   program *p = get_program (current_key (mode));
   if (S.current_program != p->prog) {
     REAL(glUseProgram) (p->prog);

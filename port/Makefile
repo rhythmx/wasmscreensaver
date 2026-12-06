@@ -213,6 +213,13 @@ LDFLAGS := $(LDOPT) \
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
 
+# GL hacks compiled without HAVE_MOBILE, so they draw at their desktop
+# scale and detail as on native X11 (see src/hackfix/desktop.h).
+DESKTOP_HACKS := lament maze3d molecule moebius photopile raverhoop \
+  splitflap splodesic stairs starwars stonerview tangram unknownpleasures \
+  vigilance worldpieces
+$(foreach h,$(DESKTOP_HACKS),$(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
+
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
 define hack_rule
