@@ -257,6 +257,7 @@ static struct {
 
   GLboolean lighting, light_on[MAX_LIGHTS], color_material, normalize;
   GLboolean two_side, line_smooth;
+  GLenum cm_face, cm_mode;      /* glColorMaterial */
   GLfloat model_ambient[4];
   light lights[MAX_LIGHTS];
   material mat[2];            /* front, back */
@@ -350,6 +351,8 @@ ff_init (void)
   S.alpha_func = GL_ALWAYS;
   S.point_size = 1;
   S.line_width = 1;
+  S.cm_face = GL_FRONT_AND_BACK;
+  S.cm_mode = GL_AMBIENT_AND_DIFFUSE;
   S.logic_op = GL_COPY;
 }
 
@@ -653,6 +656,19 @@ glLightModelfv (GLenum pname, const GLfloat *p)
 
 void glLightModelf (GLenum pname, GLfloat v)
 { GLfloat p[4] = { v, 0, 0, 0 }; glLightModelfv (pname, p); }
+
+/* Which material colors follow the current color under
+   GL_COLOR_MATERIAL.  jwzgles drops glColorMaterial (src/jwzgles-fixes.c
+   routes it here), so endgame's (GL_FRONT, GL_DIFFUSE) pieces had their
+   ambient tracking the color too, and came out too light. */
+void
+glColorMaterial (GLenum face, GLenum mode)
+{
+  ff_init();
+  S.cm_face = face;
+  S.cm_mode = mode;
+  S.gen++;
+}
 
 void
 glMaterialfv (GLenum face, GLenum pname, const GLfloat *p)
@@ -1471,7 +1487,21 @@ enum {
   /* bits 27..30: logic op & 15; bit 31: logic op on */
   /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
   /* bits 40..47: unit 1 */
+  /* bits 48..50: color material mode (cm_code); bit 51: front, 52: back */
 };
+
+/* glColorMaterial modes, 0 being GL's default. */
+static int
+cm_code (GLenum mode)
+{
+  switch (mode) {
+  case GL_AMBIENT:  return 1;
+  case GL_DIFFUSE:  return 2;
+  case GL_SPECULAR: return 3;
+  case GL_EMISSION: return 4;
+  default:          return 0;   /* GL_AMBIENT_AND_DIFFUSE */
+  }
+}
 
 static int
 env_code (GLenum m)
@@ -1509,7 +1539,12 @@ current_key (GLenum prim)
     for (int i = 0; i < MAX_LIGHTS; i++) if (S.light_on[i]) mask |= 1u << i;
     k |= (ff_key) mask << 8;
   }
-  if (S.color_material) k |= K_COLORMAT;
+  if (S.color_material) {
+    k |= K_COLORMAT;
+    k |= (ff_key) cm_code (S.cm_mode) << 48;
+    if (S.cm_face != GL_BACK)  k |= (ff_key) 1 << 51;
+    if (S.cm_face != GL_FRONT) k |= (ff_key) 1 << 52;
+  }
   if (S.shade_model == GL_FLAT) k |= K_FLAT;
   if (prim == GL_POINTS) k |= K_POINTS;
   if (S.wide) k |= K_WIDE | (S.line_smooth ? K_SMOOTHL : 0);
@@ -1742,16 +1777,26 @@ build_program (ff_key k)
     sb_add (&v, "  vec3 P = eye.xyz / eye.w;\n"
             "  vec3 N = u_nm * a_normal;\n");
     if (norm) sb_add (&v, "  N = normalize(N);\n");
-    const char *amb = colormat ? "a_color" : "u_mat0[0]";
-    const char *dif = colormat ? "a_color" : "u_mat0[1]";
-    sb_add (&v, "  v_color = clamp(shade(P, N, %s, %s, u_mat0[2], u_mat0[3],"
-            " u_mat0[4].x), 0.0, 1.0);\n", amb, dif);
-    if (two) {
-      const char *bamb = colormat ? "a_color" : "u_mat1[0]";
-      const char *bdif = colormat ? "a_color" : "u_mat1[1]";
-      sb_add (&v, "  v_bcolor = clamp(shade(P, -N, %s, %s, u_mat1[2],"
-              " u_mat1[3], u_mat1[4].x), 0.0, 1.0);\n", bamb, bdif);
+    /* Material colors: from the uniforms, or a_color for those that
+       glColorMaterial's mode tracks, on the faces it names. */
+    int cm = (k >> 48) & 7;
+    const char *mat[2][4] = {
+      { "u_mat0[0]", "u_mat0[1]", "u_mat0[2]", "u_mat0[3]" },
+      { "u_mat1[0]", "u_mat1[1]", "u_mat1[2]", "u_mat1[3]" } };
+    for (int f = 0; f < 2; f++) {
+      if (!colormat || !((k >> (51 + f)) & 1)) continue;
+      if (cm == 0 || cm == 1) mat[f][0] = "a_color";
+      if (cm == 0 || cm == 2) mat[f][1] = "a_color";
+      if (cm == 3) mat[f][2] = "a_color";
+      if (cm == 4) mat[f][3] = "a_color";
     }
+    sb_add (&v, "  v_color = clamp(shade(P, N, %s, %s, %s, %s,"
+            " u_mat0[4].x), 0.0, 1.0);\n",
+            mat[0][0], mat[0][1], mat[0][2], mat[0][3]);
+    if (two)
+      sb_add (&v, "  v_bcolor = clamp(shade(P, -N, %s, %s, %s, %s,"
+              " u_mat1[4].x), 0.0, 1.0);\n",
+              mat[1][0], mat[1][1], mat[1][2], mat[1][3]);
   } else {
     sb_add (&v, "  v_color = a_color;\n");
   }

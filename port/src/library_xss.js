@@ -29,19 +29,20 @@ addToLibrary({
   },
 
   xss_js_create_gl__deps: ['$Browser'],
-  // alpha: GL hacks get an alpha channel, as native GLX visuals have:
-  // glplanet's day/night terminator and mirrorblob blend with
-  // GL_DST_ALPHA.  jwxyz_web_opaque_alpha() makes each frame opaque
-  // again before the page sees it.  X11 hacks stay RGB.
-  xss_js_create_gl: (alpha) => {
+  // gl: GL hacks get an alpha channel and a stencil buffer, as native GLX
+  // visuals have: glplanet's day/night terminator and mirrorblob blend
+  // with GL_DST_ALPHA, endgame and queens draw shadows and reflections
+  // through the stencil.  gles1_opaque_alpha() makes each frame opaque
+  // again before the page sees it.  X11 hacks stay RGB, no stencil.
+  xss_js_create_gl: (gl) => {
     var canvas = Module['canvas'];
     if (!canvas) return 0;
     var ctx = Browser.createContext(canvas, /*useWebGL*/ true,
                                     /*setInModule*/ true, {
-      alpha: !!alpha,
+      alpha: !!gl,
       antialias: false,
       depth: true,
-      stencil: false,
+      stencil: !!gl,
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
       powerPreference: 'default',
@@ -158,6 +159,12 @@ addToLibrary({
     c.textBaseline = 'alphabetic';
     c.fillText(text, -lbearing, ascent);
     var px = c.getImageData(0, 0, w, h).data;
+    // jwxyz_draw_string takes the green channel as the text's coverage,
+    // as from a premultiplied bitmap.  getImageData is unpremultiplied:
+    // its edge pixels are white at partial alpha, whose green of 255 made
+    // every antialiased edge solid (thick, jagged text).  Use the alpha.
+    for (var i = 0; i < px.length; i += 4)
+      px[i] = px[i + 1] = px[i + 2] = px[i + 3];
     if (!antialiasP) {
       // Canvas text is always antialiased; threshold it for X11-style
       // non-antialiased output.

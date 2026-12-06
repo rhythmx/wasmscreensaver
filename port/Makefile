@@ -98,6 +98,7 @@ COMMON_SRC := \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
   src/jwzgles-fixes.c \
+  src/xft-fixes.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -194,8 +195,12 @@ STACK_SIZE := 1MB
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
 # Upstream jwzgles.c functions fixed by src/jwzgles-fixes.c.
+# Upstream utils/xft.c functions fixed by src/xft-fixes.c.
+XFT_WRAPS := XftNameParse
+
 JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
-  jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current
+  jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current \
+  jwzgles_glColorMaterial
 
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
@@ -210,7 +215,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
-  -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS),--wrap=$(f))) \
+  -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS) $(XFT_WRAPS),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js

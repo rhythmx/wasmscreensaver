@@ -65,7 +65,7 @@ void glBlitFramebuffer (GLint, GLint, GLint, GLint, GLint, GLint, GLint,
 #define countof(x) (sizeof(x)/sizeof(*(x)))
 
 /* Implemented in library_xss.js */
-extern int  xss_js_create_gl (int alpha);
+extern int  xss_js_create_gl (int gl);
 extern void gles1_opaque_alpha (void);   /* gles1-webgl2.c */
 extern void xss_js_log (int error_p, const char *msg);
 extern void xss_js_fatal (const char *msg);

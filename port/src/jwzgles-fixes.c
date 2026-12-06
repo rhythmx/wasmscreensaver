@@ -37,7 +37,11 @@
    color (what the glBegin fix above reads), in a calloc'ed state, so it
    starts out as (0, 0, 0, 0) instead of GL's (1, 1, 1, 1).  A hack that
    never calls glColor outside glBegin then drew black: atunnel, unlit.
-   Set it the first time each state is made current. */
+   Set it the first time each state is made current.
+
+   glColorMaterial.  jwzgles ignores it (GLES 1 color material always
+   tracks ambient and diffuse); our emulation implements it, so pass it
+   on. */
 
 #define GL_CURRENT_COLOR 0x0B00
 typedef float GLfloat;
@@ -46,6 +50,13 @@ typedef unsigned int GLenum;
 void jwzgles_glGetFloatv (GLenum pname, GLfloat *params);
 void jwzgles_glColor4fv (const GLfloat *v);
 void glMaterialfv (GLenum face, GLenum pname, const GLfloat *v);  /* ours */
+void glColorMaterial (GLenum face, GLenum mode);                  /* ours */
+
+void
+__wrap_jwzgles_glColorMaterial (GLenum face, GLenum mode)
+{
+  glColorMaterial (face, mode);
+}
 
 void __real_jwzgles_glBegin (int mode);
 void __real_jwzgles_glEnd (void);
