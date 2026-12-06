@@ -185,6 +185,9 @@ In the browser they get images from the `images` config:
   if it is refused, the hack uses the gallery or the fallback.
 - `fallback`: shown when nothing else is available.
 
+The demo page's gallery is `web/gallery/` (listed in `gallery.json`);
+add or remove pictures there. `web/test-images/` is for the tests.
+
 Screenshots are cropped to cover the canvas; gallery images are fitted
 inside it. `capture-test.html` is a demo of `"tab"` mode.
 
