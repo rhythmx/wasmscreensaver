@@ -76,14 +76,7 @@ struct running_hack {
    XPutImage clipping. */
 void jwxyz_web_patch_vtable (Display *dpy);
 
-/* X11 wide lines (miwideline.c) and arcs (miarc.c), drawn as spans
-   (jwxyz-gl-fixes.c). */
-void jwxyz_mi_wide_line (Display *, Drawable, GC, const XPoint *,
-                         int npoints, int mode);
-int jwxyz_mi_arc (Display *, Drawable, GC, int x, int y,
-                  unsigned int width, unsigned int height,
-                  int angle1, int angle2, Bool fill_p);
-void jwxyz_mi_fill_spans (Display *, Drawable, GC, unsigned long pixel,
-                          int n, const XPoint *pts, const int *widths);
+/* src/jwxyz-mi.c: lines and arcs through the X server's rasterizers. */
+void jwxyz_web_patch_vtable_mi (Display *dpy);
 
 #endif /* WASMSS_JWXYZ_WEB_H */
