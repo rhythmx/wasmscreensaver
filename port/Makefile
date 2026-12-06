@@ -147,11 +147,15 @@ objname = $(OBJ)/$(1)/$(subst /,_,$(subst $(UP)/,,$(2:.c=.o)))
 
 LIB_OBJS := $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(call objname,lib,$(s)))
 
+# Per-file workarounds for shared upstream sources (see src/hackfix/).
+LIBCFLAGS_gltrackball := -include src/hackfix/gltrackball.h
+
 define compile_rule
 $(call objname,lib,$(1)): $(1) $(wildcard src/*.h) Makefile | $(OBJ)/lib
-	$$(CC) $$(CFLAGS) -DUSE_GL -c $$< -o $$@
+	$$(CC) $$(CFLAGS) -DUSE_GL $$(LIBCFLAGS_$(notdir $(1:.c=))) -c $$< -o $$@
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
+$(call objname,lib,$(UP)/hacks/glx/gltrackball.c): src/hackfix/gltrackball.h
 
 $(OBJ)/lib $(OBJ)/hacks $(OUT):
 	mkdir -p $@
@@ -204,6 +208,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
+  -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glNewList,--wrap=jwzgles_glEndList \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \

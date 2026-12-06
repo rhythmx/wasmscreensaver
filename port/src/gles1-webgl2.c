@@ -271,6 +271,7 @@ static struct {
   GLboolean clip_on[MAX_CLIP];
   GLfloat clip_eq[MAX_CLIP][4];  /* eye space */
   GLfloat point_size;
+  GLfloat line_width;         /* see draw_wide() */
   GLboolean logic_on;
   GLenum logic_op;
 
@@ -346,6 +347,7 @@ ff_init (void)
   S.fog_end = 1;
   S.alpha_func = GL_ALWAYS;
   S.point_size = 1;
+  S.line_width = 1;
   S.logic_op = GL_COPY;
 }
 
@@ -510,6 +512,39 @@ void glColor4f (GLfloat r, GLfloat g, GLfloat b, GLfloat a)
   ff_init();
   S.cm_seq = (S.cm_seq == 1) ? 2 : 0;   /* see jwzgles_material_quirk() */
   S.color[0] = r; S.color[1] = g; S.color[2] = b; S.color[3] = a;
+}
+
+/* jwzgles_glBegin() doesn't reset the color it gives to vertices that come
+   before the first glColor inside glBegin/glEnd: they get the last such
+   color of an earlier glBegin (initially black), where GL gives them the
+   current color.  maze3d's ceiling (glColor3f (1,1,1) after its vertices)
+   was black on the first frame.  So start each immediate-mode glBegin by
+   passing the current color in as its first color: if no other glColor
+   follows, jwzgles' glEnd just sets the current color to itself.  Not
+   inside glNewList, where the current color at replay time is unknown.
+   (These are --wrap'ed in the Makefile: hacks reach them through
+   jwzgles.h's macros, from other objects.) */
+void __real_jwzgles_glBegin (int mode);
+void __real_jwzgles_glNewList (int id, int mode);
+void __real_jwzgles_glEndList (void);
+void jwzgles_glColor4fv (const GLfloat *);
+static int compiling_list;
+
+void __wrap_jwzgles_glNewList (int id, int mode)
+{ compiling_list = 1; __real_jwzgles_glNewList (id, mode); }
+
+void __wrap_jwzgles_glEndList (void)
+{ compiling_list = 0; __real_jwzgles_glEndList (); }
+
+void __wrap_jwzgles_glBegin (int mode)
+{
+  ff_init();
+  __real_jwzgles_glBegin (mode);
+  if (!compiling_list) {
+    GLfloat c[4];
+    memcpy (c, S.color, sizeof c);
+    jwzgles_glColor4fv (c);
+  }
 }
 
 void glColor4ub (GLubyte r, GLubyte g, GLubyte b, GLubyte a)
@@ -1069,8 +1104,9 @@ WRAP(glHint) (GLenum target, GLenum mode)
 void
 WRAP(glLineWidth) (GLfloat w)
 {
-  /* Browsers only support 1-pixel lines; WebGL errors on nothing, but keep
-     it explicit. */
+  /* Browsers only draw 1-pixel lines: draw_wide() does the rest. */
+  ff_init();
+  if (w != S.line_width) { S.line_width = w; S.gen++; }
   REAL(glLineWidth) (w);
 }
 
@@ -1496,6 +1532,7 @@ enum {
   K_NORMALIZE  = 1u << 3,
   K_FLAT       = 1u << 4,
   K_POINTS     = 1u << 5,
+  K_WIDE       = 1u << 6,   /* wide lines, see draw_wide() */
   /* bits 8..15:  light mask */
   /* bits 16..17: fog mode (0 none, 1 linear, 2 exp, 3 exp2) */
   /* bits 18..20: alpha func (0 = no test) */
@@ -1504,6 +1541,48 @@ enum {
   /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
   /* bits 40..47: unit 1 */
 };
+
+/* Wide lines.  WebGL rasterizes every line 1 pixel wide, but hacks draw
+   floors, grids and outlines with glLineWidth (2..4) (vigilance,
+   winduprobot, maze3d, ...).  GL widens a non-antialiased line along its
+   minor axis.  We can't see the line's direction in the vertex shader, so
+   each line draw is repeated with the whole primitive shifted by whole or
+   half pixels along x and then along y (u_lineoff, in clip units):
+   x-major lines get their width from the y shifts and vice versa, and the
+   other shifts only stretch the line along itself.  Close enough to GL's
+   look; GL_LINE_SMOOTH coverage is still not emulated. */
+static int
+wide_passes (void)
+{
+  int n = (int) (S.line_width + 0.5f);
+  if (n > 16) n = 16;
+  return n > 1 ? n : 1;
+}
+
+/* Sets u_lineoff for pass i of a wide line draw (see above); returns 0
+   when there are no more passes.  With an odd width the center shift is
+   drawn once only, so blended lines don't get it twice. */
+static int
+wide_pass (GLint loc, int i)
+{
+  int n = wide_passes ();
+  if (loc < 0 || n < 2) return i == 0;
+  int odd = n & 1;
+  if (i >= 2 * n - odd) {
+    glUniform2f (loc, 0, 0);
+    return 0;
+  }
+  GLint vp[4];
+  REAL(glGetIntegerv) (GL_VIEWPORT, vp);
+  int axis = i >= n;
+  int j = axis ? i - n : i;
+  if (axis && odd && j >= n / 2) j++;       /* skip the center */
+  GLfloat px = j - (n - 1) / 2.0f;
+  GLfloat d[2] = { 0, 0 };
+  d[axis] = px * 2.0f / (vp[2 + axis] > 0 ? vp[2 + axis] : 1);
+  glUniform2f (loc, d[0], d[1]);
+  return 1;
+}
 
 static int
 env_code (GLenum m)
@@ -1545,6 +1624,9 @@ current_key (GLenum prim)
     k |= K_COLORMAT;
   if (S.shade_model == GL_FLAT) k |= K_FLAT;
   if (prim == GL_POINTS) k |= K_POINTS;
+  if ((prim == GL_LINES || prim == GL_LINE_STRIP || prim == GL_LINE_LOOP) &&
+      wide_passes () > 1)
+    k |= K_WIDE;
   if (S.fog) {
     int f = S.fog_mode == GL_LINEAR ? 1 : S.fog_mode == GL_EXP2 ? 3 : 2;
     k |= (ff_key) f << 16;
@@ -1581,7 +1663,7 @@ struct program {
   GLuint prog;
   unsigned gen;
   GLint u_mvp, u_mv, u_nm, u_tm[MAX_UNITS], u_tex[MAX_UNITS], u_envc[MAX_UNITS];
-  GLint u_point, u_model_amb, u_mat[2][5];
+  GLint u_point, u_lineoff, u_model_amb, u_mat[2][5];
   GLint u_lamb[MAX_LIGHTS], u_ldif[MAX_LIGHTS], u_lspec[MAX_LIGHTS];
   GLint u_lpos[MAX_LIGHTS], u_lspot[MAX_LIGHTS], u_latt[MAX_LIGHTS];
   GLint u_fogc, u_fogp, u_aref, u_clip[MAX_CLIP];
@@ -1653,6 +1735,7 @@ build_program (ff_key k)
           "layout(location=4) in vec4 a_tex1;\n"
           "uniform mat4 u_mvp, u_mv;\nuniform mat3 u_nm;\n"
           "uniform float u_point;\n"
+          "uniform vec2 u_lineoff;\n"
           "%sout vec4 v_color;\n", q);
   if (two) sb_add (&v, "%sout vec4 v_bcolor;\n", q);
   sb_add (&f, "#version 300 es\nprecision highp float;\n"
@@ -1732,6 +1815,7 @@ build_program (ff_key k)
           "  vec4 eye = u_mv * a_pos;\n"
           "  gl_Position = u_mvp * a_pos;\n");
   if (points) sb_add (&v, "  gl_PointSize = u_point;\n");
+  if (k & K_WIDE) sb_add (&v, "  gl_Position.xy += u_lineoff * gl_Position.w;\n");
   if (lighting) {
     sb_add (&v, "  vec3 P = eye.xyz / eye.w;\n"
             "  vec3 N = u_nm * a_normal;\n");
@@ -1859,7 +1943,7 @@ build_program (ff_key k)
   pr->gen = ~0u;
 #define LOC(field, name) pr->field = glGetUniformLocation (p, name)
   LOC (u_mvp, "u_mvp"); LOC (u_mv, "u_mv"); LOC (u_nm, "u_nm");
-  LOC (u_point, "u_point");
+  LOC (u_point, "u_point"); LOC (u_lineoff, "u_lineoff");
   LOC (u_model_amb, "u_model_amb");
   LOC (u_fogc, "u_fogc"); LOC (u_fogp, "u_fogp"); LOC (u_aref, "u_aref");
   LOC (u_dst, "u_dst"); LOC (u_dstorg, "u_dstorg");
@@ -2106,6 +2190,8 @@ setup_logic_op (program *p)
   }
 }
 
+static GLint draw_lineoff;   /* u_lineoff of the program setup_draw chose */
+
 static void
 setup_draw (GLenum mode, GLint first, GLsizei count)
 {
@@ -2118,6 +2204,7 @@ setup_draw (GLenum mode, GLint first, GLsizei count)
 
   S.cm_seq = 0;
   program *p = get_program (current_key (mode));
+  draw_lineoff = p->u_lineoff;
   if (S.current_program != p->prog) {
     REAL(glUseProgram) (p->prog);
     S.current_program = p->prog;
@@ -2215,7 +2302,8 @@ WRAP(glDrawArrays) (GLenum mode, GLint first, GLsizei count)
   if (mode == GL_QUAD_STRIP) { mode = GL_TRIANGLE_STRIP; count &= ~1; }
   if (mode == GL_POLYGON) mode = GL_TRIANGLE_FAN;
   setup_draw (mode, first, count);
-  REAL(glDrawArrays) (mode, 0, count);
+  for (int i = 0; wide_pass (draw_lineoff, i); i++)
+    REAL(glDrawArrays) (mode, 0, count);
   finish_draw ();
 }
 
@@ -2270,7 +2358,8 @@ draw_elements (GLenum mode, GLsizei count, GLenum type,
     setup_draw (mode, 0, 65536);
     REAL(glBindVertexArray) (S.vao);
     REAL(glBindBuffer) (GL_ELEMENT_ARRAY_BUFFER, S.element_buffer);
-    REAL(glDrawElements) (mode, count, type, indices);
+    for (int i = 0; wide_pass (draw_lineoff, i); i++)
+      REAL(glDrawElements) (mode, count, type, indices);
     finish_draw ();
     return;
   }
@@ -2308,7 +2397,8 @@ draw_elements (GLenum mode, GLsizei count, GLenum type,
   GLsizeiptr off = S.ibo_used;
   S.ibo_used += (bytes + 3) & ~3;
   glBufferSubData (GL_ELEMENT_ARRAY_BUFFER, off, bytes, idx);
-  REAL(glDrawElements) (mode, count, type, (const void *) (intptr_t) off);
+  for (int i = 0; wide_pass (draw_lineoff, i); i++)
+    REAL(glDrawElements) (mode, count, type, (const void *) (intptr_t) off);
   finish_draw ();
   free (tmp);
 }
