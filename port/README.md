@@ -182,11 +182,14 @@ In the browser they get images from the `images` config:
   image hack starts, then call `getDisplayMedia`), or `"tab"` (call it right
   away, preferring the current tab, so the hack melts the page it is on).
   Browsers allow screen capture only after a user gesture and with consent;
-  if it is refused, the hack uses the gallery or the fallback.
-- `fallback`: shown when nothing else is available.
+  if it is refused, the hack uses the fallback or, without one, a gallery
+  photo cropped to fill the canvas.
+- `fallback`: shown in place of a screenshot when there is none.
 
 The demo page's gallery is `web/gallery/` (listed in `gallery.json`);
-add or remove pictures there. `web/test-images/` is for the tests.
+add or remove pictures there. The demo doesn't ask for screen capture
+unless the URL has `?screenshot=ask` (or `tab`), so desktop hacks like
+decayscreen work on those photos too. `web/test-images/` is for the tests.
 
 Screenshots are cropped to cover the canvas; gallery images are fitted
 inside it. `capture-test.html` is a demo of `"tab"` mode.

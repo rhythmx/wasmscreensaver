@@ -41,7 +41,8 @@
  *                but suggests capturing this page.  One capture is taken,
  *                then the stream is stopped.  Default false.
  *     fallback   "desk.jpg"   used in place of a screenshot when capture is
- *                off, declined or unsupported
+ *                off, declined or unsupported.  Without one, a gallery
+ *                photo stands in for the screenshot.
  */
 (function (global) {
   'use strict';
@@ -101,7 +102,11 @@
     }
 
     get hasGallery() { return !!this.cfg.gallery; }
-    get hasScreenshot() { return !!(this.cfg.screenshot || this.cfg.fallback); }
+    get hasScreenshot() {
+      const g = this.cfg.gallery;
+      return !!(this.cfg.screenshot || this.cfg.fallback ||
+                (Array.isArray(g) ? g.length : g));
+    }
 
     /* Resource defaults for hacks: the hack's own defaults still win. */
     baseSettings() {
@@ -240,11 +245,12 @@
 
     /* Synchronous: called from inside the hack's frame. */
     take(screenshot, w, h) {
-      if (screenshot) {
-        if (!this.shot) return null;
+      if (screenshot && this.shot)
         return Object.assign(this._pixels(this.shot.bitmap, w, h, true),
                              { name: this.shot.name });
-      }
+      /* No screen capture and no fallback: a gallery photo, filling the
+         window as a screenshot would, stands in for one. */
+      const cover = screenshot;
       /* Hacks that load several images at once (carousel, photopile,
          ...) take more in one frame than are decoded: give them the last
          one again rather than nothing, which would be color bars. */
@@ -257,7 +263,7 @@
         img = this.last;
       }
       if (!img) return null;
-      return Object.assign(this._pixels(img.bitmap, w, h, false),
+      return Object.assign(this._pixels(img.bitmap, w, h, cover),
                            { name: img.name });
     }
   }
