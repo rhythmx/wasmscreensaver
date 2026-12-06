@@ -208,7 +208,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
-  -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glNewList,--wrap=jwzgles_glEndList,--wrap=jwzgles_glEnd,--wrap=jwzgles_glCallList \
+  -Wl,--wrap=jwzgles_glBegin,--wrap=jwzgles_glNewList,--wrap=jwzgles_glEndList,--wrap=jwzgles_glEnd,--wrap=jwzgles_glCallList,--wrap=jwzgles_glColorMaterial \
   -Wl,--wrap=init_GL \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \

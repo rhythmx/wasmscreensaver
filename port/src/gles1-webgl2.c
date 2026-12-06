@@ -256,6 +256,7 @@ static struct {
   GLboolean cm_auto;          /* color_material is only jwzgles' doing */
   int cm_seq;                 /* progress through its call sequence */
   GLfloat cm_prev_color[4];
+  GLenum cm_mode;             /* glColorMaterial's mode */
   GLboolean two_side;
   GLfloat model_ambient[4];
   light lights[MAX_LIGHTS];
@@ -347,6 +348,7 @@ ff_init (void)
   S.fog_end = 1;
   S.alpha_func = GL_ALWAYS;
   S.point_size = 1;
+  S.cm_mode = GL_AMBIENT_AND_DIFFUSE;
   S.line_width = 1;
   S.logic_op = GL_COPY;
 }
@@ -550,6 +552,16 @@ void __wrap_jwzgles_glEnd (void)
 
 void __wrap_jwzgles_glCallList (int id)
 { in_jwzgles_end++; __real_jwzgles_glCallList (id); in_jwzgles_end--; }
+
+/* jwzgles_glColorMaterial() is a no-op; queens and endgame ask for
+   GL_DIFFUSE only, and their ambient came out much too bright. */
+void __real_jwzgles_glColorMaterial (GLenum face, GLenum mode);
+void __wrap_jwzgles_glColorMaterial (GLenum face, GLenum mode)
+{
+  ff_init();
+  __real_jwzgles_glColorMaterial (face, mode);
+  if (mode != S.cm_mode) { S.cm_mode = mode; S.gen++; }
+}
 
 void __wrap_jwzgles_glBegin (int mode)
 {
@@ -1560,6 +1572,7 @@ enum {
   /* bits 27..30: logic op & 15; bit 31: logic op on */
   /* bits 32..39: unit 0 (enabled, env mode 3 bits, format 3 bits) */
   /* bits 40..47: unit 1 */
+  /* bits 48..50: glColorMaterial mode (cm_code) when K_COLORMAT */
 };
 
 /* Wide lines.  WebGL rasterizes every line 1 pixel wide, but hacks draw
@@ -1604,6 +1617,17 @@ wide_pass (GLint loc, int i)
   return 1;
 }
 
+/* glColorMaterial mode -> key bits 48..50. */
+static int
+cm_code (GLenum m)
+{
+  switch (m) {
+  case GL_AMBIENT: return 1; case GL_DIFFUSE: return 2;
+  case GL_SPECULAR: return 3; case GL_EMISSION: return 4;
+  default: return 0;  /* GL_AMBIENT_AND_DIFFUSE */
+  }
+}
+
 static int
 env_code (GLenum m)
 {
@@ -1641,7 +1665,7 @@ current_key (GLenum prim)
     k |= (ff_key) mask << 8;
   }
   if (S.color_material && (!S.cm_auto || S.color_a.enabled))
-    k |= K_COLORMAT;
+    k |= K_COLORMAT | ((ff_key) cm_code (S.cm_mode) << 48);
   if (S.shade_model == GL_FLAT) k |= K_FLAT;
   if (prim == GL_POINTS) k |= K_POINTS;
   if ((prim == GL_LINES || prim == GL_LINE_STRIP || prim == GL_LINE_LOOP) &&
@@ -1840,15 +1864,19 @@ build_program (ff_key k)
     sb_add (&v, "  vec3 P = eye.xyz / eye.w;\n"
             "  vec3 N = u_nm * a_normal;\n");
     if (norm) sb_add (&v, "  N = normalize(N);\n");
-    const char *amb = colormat ? "a_color" : "u_mat0[0]";
-    const char *dif = colormat ? "a_color" : "u_mat0[1]";
-    sb_add (&v, "  v_color = clamp(shade(P, N, %s, %s, u_mat0[2], u_mat0[3],"
-            " u_mat0[4].x), 0.0, 1.0);\n", amb, dif);
-    if (two) {
-      const char *bamb = colormat ? "a_color" : "u_mat1[0]";
-      const char *bdif = colormat ? "a_color" : "u_mat1[1]";
-      sb_add (&v, "  v_bcolor = clamp(shade(P, -N, %s, %s, u_mat1[2],"
-              " u_mat1[3], u_mat1[4].x), 0.0, 1.0);\n", bamb, bdif);
+    /* Which material terms the color stands for (glColorMaterial). */
+    int cm = colormat ? (int) ((k >> 48) & 7) : -1;
+    for (int face = 0; face < 1 + two; face++) {
+      char m[4][16];
+      for (int t = 0; t < 4; t++)    /* ambient, diffuse, specular, emission */
+        snprintf (m[t], sizeof m[t], "u_mat%d[%d]", face, t);
+      if (cm == 0 || cm == 1) strcpy (m[0], "a_color");
+      if (cm == 0 || cm == 2) strcpy (m[1], "a_color");
+      if (cm == 3) strcpy (m[2], "a_color");
+      if (cm == 4) strcpy (m[3], "a_color");
+      sb_add (&v, "  %s = clamp(shade(P, %sN, %s, %s, %s, %s, u_mat%d[4].x),"
+              " 0.0, 1.0);\n", face ? "v_bcolor" : "v_color", face ? "-" : "",
+              m[0], m[1], m[2], m[3], face);
     }
   } else {
     sb_add (&v, "  v_color = a_color;\n");

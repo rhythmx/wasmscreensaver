@@ -37,7 +37,9 @@ addToLibrary({
       alpha: false,
       antialias: false,
       depth: true,
-      stencil: false,
+      // GLX visuals have a stencil buffer, and queens and endgame use it
+      // for their reflections and shadows.
+      stencil: true,
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
       powerPreference: 'default',
