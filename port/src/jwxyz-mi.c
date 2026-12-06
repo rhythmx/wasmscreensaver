@@ -208,7 +208,14 @@ web_create_gc (Display *dpy, Drawable d, unsigned long mask, XGCValues *gcv)
  * the functions where drawing twice differs from drawing once, keep a map
  * of the pixels queued since the last flush and flush before a rectangle
  * or point lands on one again.  The map is reset only by our own flushes,
- * so it may flush more often than needed, never less. */
+ * so it may flush more often than needed, never less.
+ *
+ * The other functions (GXor, GXand, ...) are idempotent: drawing a pixel
+ * twice in the same colour is drawing it once, but in another colour it
+ * isn't (bouboule's red and blue stars, drawn with GXor, must come out
+ * magenta where they overlap).  So the map holds a small index of the
+ * colour each pixel was queued in, and for these a hit only flushes when
+ * the colour differs.  GXcopy needs nothing: GL draws in order. */
 
 static Bool
 order_matters (int function)
@@ -231,10 +238,14 @@ order_matters (int function)
 static struct {
   Drawable d;
   int w, h;
-  unsigned char *bits;
+  unsigned char *bits;          /* 0, or 1 + index into pixels[] */
+  unsigned long pixels[255];
+  int npixels;
+  int tag;                      /* this draw's: 0 = any hit conflicts */
 } queued;
 
-/* Marks the rectangle; returns True if it hit an already-marked pixel. */
+/* Marks the rectangle; returns True if it hit a pixel already marked with
+   another tag (any tag, if queued.tag is 0). */
 static Bool
 mark_rect (int x, int y, int w, int h)
 {
@@ -243,13 +254,14 @@ mark_rect (int x, int y, int w, int h)
   if (x + w > queued.w) w = queued.w - x;
   if (y + h > queued.h) h = queued.h - y;
   if (w <= 0 || h <= 0) return False;
+  int tag = queued.tag ? queued.tag : 1;
   for (int j = 0; j < h; j++) {
     unsigned char *p = queued.bits + (size_t) (y + j) * queued.w + x;
     for (int i = 0; i < w; i++)
-      if (p[i]) return True;
+      if (p[i] && (!queued.tag || p[i] != tag)) return True;
   }
   for (int j = 0; j < h; j++)
-    memset (queued.bits + (size_t) (y + j) * queued.w + x, 1, w);
+    memset (queued.bits + (size_t) (y + j) * queued.w + x, tag, w);
   return False;
 }
 
@@ -273,6 +285,34 @@ flush_queued (Display *dpy)
 {
   jwxyz_gl_flush (dpy);
   memset (queued.bits, 0, (size_t) queued.w * queued.h);
+  queued.npixels = 0;
+}
+
+/* Sets queued.tag for drawing with this GC and pixel; False if the GC's
+   function needs no tracking (or the map can't be had). */
+static Bool
+begin_tracking (Display *dpy, Drawable d, GC gc, unsigned long pixel)
+{
+  int function = gc ? JWXYZ_VTBL(dpy)->gc_gcv (gc)->function : GXcopy;
+  if (function == GXcopy || !track_drawable (d))
+    return False;
+  if (order_matters (function)) {
+    queued.tag = 0;
+    return True;
+  }
+  int i;
+  for (i = 0; i < queued.npixels; i++)
+    if (queued.pixels[i] == pixel) break;
+  if (i == queued.npixels) {
+    if (i == 255) {
+      flush_queued (dpy);
+      i = 0;
+    }
+    queued.pixels[i] = pixel;
+    queued.npixels = i + 1;
+  }
+  queued.tag = i + 1;
+  return True;
 }
 
 static void (*gl_fill_rects) (Display *, Drawable, GC, const XRectangle *,
@@ -282,8 +322,7 @@ static void
 web_fill_rects (Display *dpy, Drawable d, GC gc, const XRectangle *rects,
                 unsigned long n, unsigned long pixel)
 {
-  if (!gc || !order_matters (JWXYZ_VTBL(dpy)->gc_gcv (gc)->function) ||
-      !track_drawable (d)) {
+  if (!begin_tracking (dpy, d, gc, pixel)) {
     gl_fill_rects (dpy, d, gc, rects, n, pixel);
     return;
   }
@@ -308,8 +347,7 @@ static int
 web_draw_points (Display *dpy, Drawable d, GC gc, XPoint *points, int count,
                  int mode)
 {
-  if (!order_matters (JWXYZ_VTBL(dpy)->gc_gcv (gc)->function) ||
-      !track_drawable (d))
+  if (!begin_tracking (dpy, d, gc, JWXYZ_VTBL(dpy)->gc_gcv (gc)->foreground))
     return gl_draw_points (dpy, d, gc, points, count, mode);
 
   int start = 0, x = 0, y = 0, x0 = 0, y0 = 0;

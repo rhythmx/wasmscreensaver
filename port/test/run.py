@@ -157,7 +157,18 @@ def run_native(t, display, image):
                XSS_FRAMES=','.join(map(str, t['frames'])), XSS_OUT=out,
                XSS_IMAGE=image + '.ppm')
     args = [os.path.join(NATIVE_BIN, t['hack']),
-            '-geometry', f"{t['width']}x{t['height']}+0+0"]
+            '-geometry', f"{t['width']}x{t['height']}+0+0",
+            # Xt's shell reads *minWidth/*minHeight (deco has them as its
+            # own resources) and, with no base size, XWMGeometry adds the
+            # min size to -geometry: deco's window came out 340x220.
+            '-xrm', '*baseWidth: 0', '-xrm', '*baseHeight: 0',
+            # The shell's 1-pixel border put the window's origin at (1, 1)
+            # on the root, unlike the web (and xscreensaver's own windows);
+            # fluidballs works in root coordinates, so its float physics
+            # rounded differently and drifted apart after ~40 frames.
+            # By class: the shell's is BorderWidth, while a hack's own
+            # borderWidth resource (twang's) is read as class Integer.
+            '-xrm', '*BorderWidth: 0']
     for k, v in t.get('settings', {}).items():
         if not k.startswith('-'):           # a resource name
             args += ['-xrm', f'*{k}: {v}']

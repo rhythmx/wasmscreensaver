@@ -60,7 +60,8 @@ rasterizers of the X server the native reference uses:
   (`line_width` 0, font `fixed`; jwxyz uses 1 and none), and keeps
   order-dependent GC functions (`GXxor`, ...) exact: GL batches see the
   framebuffer as it was before the batch, so a batch is flushed before a
-  pixel is drawn twice.
+  pixel is drawn twice (for idempotent ones such as `GXor`, only when the
+  second colour differs).
 
 ### Upstream code that only Android needs
 
@@ -231,7 +232,16 @@ hacks built from several files. A new upstream hack is picked up
 automatically. `make HACKS="a b"` builds a subset.
 
 Upstream bugs that only bite in wasm get a header in `src/hackfix/`,
-forced into that hack with `CFLAGS_<name>` in the Makefile.
+forced into that hack with `CFLAGS_<name>` in the Makefile.  Some take a
+hack's native X11 path where its jwxyz-only code assumes a limitation the
+web port doesn't have (cynosure's shadows, greynetic's stipples, which the
+header emulates) or a pixel layout it doesn't have (binaryring,
+binaryhorizon, boxfit, fireworkx: jwxyz pixels here are RGBA, X11's
+0x00RRGGBB); each header says why.
+
+`qsort` is wrapped with a stable merge sort (`src/stable-qsort.c`), as
+glibc's: musl's reorders equal elements, which changed abstractile's
+drawing order.
 
 To check every hack against native, not only the curated list in
 `test/hacks.json`: `test/run.py --all`. To check that every hack starts
