@@ -29,8 +29,9 @@
     // Pictures for hacks that use them (decayscreen, glslideshow, ...).
     images: {
       gallery: q.get('gallery') || 'gallery/gallery.json',
-      screenshot: q.get('screenshot') ?? 'ask',
-      fallback: 'gallery/wino.jpg',
+      // Screen capture only on request (?screenshot=ask or tab); otherwise
+      // hacks that work on the desktop (decayscreen, ...) get a photo.
+      screenshot: q.get('screenshot') || false,
     },
   };
   if (config.images.screenshot === 'false') config.images.screenshot = false;
