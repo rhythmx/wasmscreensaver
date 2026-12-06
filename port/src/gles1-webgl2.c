@@ -536,6 +536,17 @@ void __wrap_jwzgles_glNewList (int id, int mode)
 void __wrap_jwzgles_glEndList (void)
 { compiling_list = 0; __real_jwzgles_glEndList (); }
 
+/* Set while jwzgles_glEnd() or a display list runs: see WRAP(glEnable). */
+static int in_jwzgles_end;
+void __real_jwzgles_glEnd (void);
+void __real_jwzgles_glCallList (int id);
+
+void __wrap_jwzgles_glEnd (void)
+{ in_jwzgles_end++; __real_jwzgles_glEnd (); in_jwzgles_end--; }
+
+void __wrap_jwzgles_glCallList (int id)
+{ in_jwzgles_end++; __real_jwzgles_glCallList (id); in_jwzgles_end--; }
+
 void __wrap_jwzgles_glBegin (int mode)
 {
   ff_init();
@@ -916,6 +927,9 @@ WRAP(glEnable) (GLenum cap)
 {
   if (cap == GL_COLOR_MATERIAL) {     /* see jwzgles_material_quirk() */
     ff_init();
+    /* jwzgles_glEnd() puts GL_COLOR_MATERIAL back as it found it, with
+       a glEnable when it was on: that must not make it real. */
+    if (S.color_material && S.cm_auto && in_jwzgles_end) return;
     if (!S.color_material || S.cm_auto) {
       S.cm_seq = 1;
       copy4 (S.cm_prev_color, S.color);
