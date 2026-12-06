@@ -17,6 +17,10 @@
    with (circuit's grid: every line got the dim edge color).  Starting
    each immediate-mode glBegin with the current color fixes that; if no
    other color follows, glEnd still draws with one color, as before.
+   Normals likewise: superquadrics (glNormal3f before glBegin, more
+   inside) came out in facets.  (Not texture coordinates: a lone one
+   makes jwzgles_glEnd() call glTexCoord outside glBegin, which it
+   rejects.)
    Inside a display list being compiled the current color isn't known
    (glColor is recorded, not run), and an extra glColor there would end up
    in the list, so lists are left alone.
@@ -31,7 +35,10 @@
    color, and COLOR_MATERIAL then stayed on for every later glColor.  Our
    GLES 1 emulation (gles1-webgl2.c) keeps materials as GL does, so
    immediate-mode calls go straight to it.  Calls recorded in display
-   lists still go through jwzgles when the list is replayed.
+   lists still go through jwzgles when the list is replayed; the
+   emulation spots and undoes that side effect (jwzgles_material_quirk
+   in gles1-webgl2.c), which needs to know when jwzgles_glEnd or
+   glCallList is running (gles1_in_jwzgles_end).
 
    The initial current color.  jwzgles keeps its own copy of the current
    color (what the glBegin fix above reads), in a calloc'ed state, so it
@@ -59,11 +66,15 @@
    on. */
 
 #define GL_CURRENT_COLOR 0x0B00
+#define GL_CURRENT_NORMAL 0x0B02
 typedef float GLfloat;
 typedef unsigned int GLenum;
 
-void jwzgles_glGetFloatv (GLenum pname, GLfloat *params);
+void glGetFloatv (GLenum pname, GLfloat *params);                /* ours */
 void jwzgles_glColor4fv (const GLfloat *v);
+void jwzgles_glNormal3fv (const GLfloat *v);
+extern int gles1_in_jwzgles_end;                                 /* ours */
+void __real_jwzgles_glCallList (int id);
 void glMaterialfv (GLenum face, GLenum pname, const GLfloat *v);  /* ours */
 void glColorMaterial (GLenum face, GLenum mode);                  /* ours */
 void glTexGenfv (GLenum coord, GLenum pname, const GLfloat *v);   /* ours */
@@ -128,9 +139,14 @@ __wrap_jwzgles_glBegin (int mode)
   __real_jwzgles_glBegin (mode);
   in_begin = 1;
   if (!compiling_list) {
-    GLfloat c[4];
-    jwzgles_glGetFloatv (GL_CURRENT_COLOR, c);
+    GLfloat c[4], n[3];
+    /* Our emulation's current values, not jwzgles' copy of the color:
+       they differ after jwzgles_material_quirk (gles1-webgl2.c) has put
+       the color back. */
+    glGetFloatv (GL_CURRENT_COLOR, c);
+    glGetFloatv (GL_CURRENT_NORMAL, n);
     jwzgles_glColor4fv (c);
+    jwzgles_glNormal3fv (n);
   }
 }
 
@@ -138,7 +154,17 @@ void
 __wrap_jwzgles_glEnd (void)
 {
   in_begin = 0;
+  gles1_in_jwzgles_end++;
   __real_jwzgles_glEnd ();
+  gles1_in_jwzgles_end--;
+}
+
+void
+__wrap_jwzgles_glCallList (int id)
+{
+  gles1_in_jwzgles_end++;
+  __real_jwzgles_glCallList (id);
+  gles1_in_jwzgles_end--;
 }
 
 void

@@ -1212,3 +1212,26 @@ xss_stop (void)
   rh->dead_p = True;
   jmp_armed = False;
 }
+
+
+/* init_GL(): the port links android/screenhack-android.c's, which always
+   clears to black.  The X11 one (hacks/glx/xlock-gl-utils.c) clears to the
+   hack's "background" resource: skulloop's is #666666, highvoltage's
+   #FFFFCC.  Do that too.  (--wrap'ed in the Makefile; hacks call init_GL
+   from their own objects.) */
+void *__real_init_GL (void *mi);
+
+void *
+__wrap_init_GL (void *mi)
+{
+  void *ctx = __real_init_GL (mi);
+  Display *dpy = RH.dpy;
+  char *s = get_string_resource (dpy, "background", "Background");
+  XColor c = { 0, };
+  if (s && XParseColor (dpy, DefaultColormapOfScreen (DefaultScreenOfDisplay (dpy)), s, &c)) {
+    glClearColor (c.red / 65535.0, c.green / 65535.0, c.blue / 65535.0, 1);
+    glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  }
+  free (s);
+  return ctx;
+}

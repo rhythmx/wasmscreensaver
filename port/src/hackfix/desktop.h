@@ -7,7 +7,11 @@
    drawn at 0.7 of its desktop size, circuit and glplanet 2x, cube21 and
    deepstars use bigger cubes and stars, dymaxionmap enlarges the map,
    esper and glcells scale text and cells for a small screen, carousel
-   grabs textures at 4x the window size.  A web page is a desktop-like
+   grabs textures at 4x the window size; splitflap and vigilance zoom in,
+   splodesic drops a subdivision level, molecule halves its labels,
+   starwars stops letterboxing, unknownpleasures fattens lines.  (Some
+   HAVE_MOBILE code guards file access, as in molecule: harmless here,
+   since no files are configured.)  A web page is a desktop-like
    window, so take the desktop (native X11) paths instead.
 
    screenhackI.h defines HAVE_MOBILE; include it first, with everything

@@ -217,7 +217,7 @@ JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
   jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current \
   jwzgles_glColorMaterial jwzgles_glTexGenfv jwzgles_glTexGeni \
   jwzgles_glEnable jwzgles_glDisable jwzgles_glTexParameterf \
-  jwzgles_glTexParameteri
+  jwzgles_glTexParameteri jwzgles_glCallList
 
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
@@ -231,6 +231,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=ya_rand_init \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
+  -Wl,--wrap=init_GL \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS) $(XFT_WRAPS),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
@@ -240,9 +241,14 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
-# GL hacks whose HAVE_MOBILE code only resizes the scene for phones.
+CFLAGS_timetunnel := -include src/hackfix/timetunnel.h
+CFLAGS_sonar := -include src/hackfix/sonar.h
+# GL hacks whose HAVE_MOBILE code only changes the scene's scale or detail
+# for phones; they take their desktop paths (see src/hackfix/desktop.h).
 DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
-  esper glcells glplanet
+  esper glcells glplanet lament maze3d molecule moebius photopile \
+  raverhoop splitflap splodesic stairs starwars stonerview tangram \
+  unknownpleasures vigilance worldpieces
 $(foreach h,$(DESKTOP_LAYOUT_HACKS),\
   $(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
 # GL hacks that skip sphere-mapped textures under HAVE_JWZGLES.
@@ -287,7 +293,7 @@ $(1): $(OUT)/$(1).js
 $(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
   $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
 $(foreach s,$(2) $(EXTRA_SRC_$(1)),
-$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
+$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) $(filter src/hackfix/%.h,$(CFLAGS_$(1))) | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) $$(CFLAGS_$(1)) -c $$< -o $$@
 )
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks

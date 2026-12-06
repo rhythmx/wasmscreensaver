@@ -195,7 +195,31 @@
         "chooseRandomImages": "True"
       },
       "min_ssim": 0.94
-    }
+    },
+    "lament": {},
+    "menger": {},
+    "lavalite": {},
+    "skulloop": {},
+    "stairs": {},
+    "queens": {},
+    "superquadrics": {},
+    "timetunnel": {},
+    "spheremonics": {
+      "min_ssim": 0.95
+    },
+    "surfaces": {
+      "min_ssim": 0.95
+    },
+    "stonerview": {
+      "min_ssim": 0.96
+    },
+    "providence": {
+      "min_ssim": 0.97
+    },
+    "kallisti": {},
+    "pipes": {},
+    "raverhoop": {},
+    "splodesic": {}
   },
-  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence. qix: its colors come from hsv_to_rgb(random(), frand(), frand()), whose argument evaluation order differs between gcc (native) and clang (web), so shapes match pixel for pixel but colors don't; transparent is off because native TrueColor can't do it. bsod: MacsBug and other text modes differ by font; Atari has no text. pong, m6502: the web port is built as Android (HAVE_MOBILE), whose analogtv defaults are TVBrightness 3 and TVContrast 400; the native side is given the same. twang: frame 1 shows grabclient's 'Loading...', which the native harness's image loader doesn't draw. penetrate, juggle: score and pattern-name text differ by font. wormhole, vines: cos()/sin() of large arguments differ in the last bit between glibc and wasm's libm, which moves a few line endpoints by a pixel.GL rasterization (SwiftShader vs Mesa): cubicgrid (2x2 points flip at pixel boundaries), glforestfire (ground texture sampled GL_NEAREST at heavy minification), glplanet (star points, night-side texels), antinspect (1-pixel wireframe lines), handsy (antialiased wide-line coverage), cubetwist (z-fighting of coplanar faces), headroom, boxed, gflux, flipscreen3d (polygon edges, texture filtering). gltext: its default text comes from a program whose output differs. esper: the native harness names the test image without its extension, and the label's font differs."
+  "_comment": "Per-hack overrides of 'defaults'. min_ssim: X11 hacks render pixel-identically to native today, so they get a tight bound; GL hacks differ at polygon edges (SwiftShader vs Mesa). settings: keys starting with '-' are command-line options, others are X resources. Image hacks use only the gallery: with both image sources on, jwxyz rolls a random number to pick one and native X11 does not, which would shift the random sequence. qix: its colors come from hsv_to_rgb(random(), frand(), frand()), whose argument evaluation order differs between gcc (native) and clang (web), so shapes match pixel for pixel but colors don't; transparent is off because native TrueColor can't do it. bsod: MacsBug and other text modes differ by font; Atari has no text. pong, m6502: the web port is built as Android (HAVE_MOBILE), whose analogtv defaults are TVBrightness 3 and TVContrast 400; the native side is given the same. twang: frame 1 shows grabclient's 'Loading...', which the native harness's image loader doesn't draw. penetrate, juggle: score and pattern-name text differ by font. wormhole, vines: cos()/sin() of large arguments differ in the last bit between glibc and wasm's libm, which moves a few line endpoints by a pixel. GL rasterization (SwiftShader vs Mesa): cubicgrid (2x2 points flip at pixel boundaries), glforestfire (ground texture sampled GL_NEAREST at heavy minification), glplanet (star points, night-side texels), antinspect (1-pixel wireframe lines), handsy (antialiased wide-line coverage), cubetwist (z-fighting of coplanar faces), headroom, boxed, gflux, flipscreen3d (polygon edges, texture filtering). gltext: its default text comes from a program whose output differs. esper: the native harness names the test image without its extension, and the label's font differs. spheremonics: its axes are GL_LINE_SMOOTH lines, whose coverage differs. surfaces, providence: thousands of 1-pixel points, rasterized slightly differently. stonerview: outlined quads, edge pixels differ."
 }
