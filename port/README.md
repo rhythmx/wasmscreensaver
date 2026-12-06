@@ -31,6 +31,47 @@ Xlib drawing goes straight to the GPU, as on Android. The shared code is
 built with `-DHAVE_ANDROID` so upstream takes its mobile code paths; the
 `include/android/log.h` shim and `src/web-prelude.h` fill the small gaps.
 
+### X11 lines and arcs: the X server's own code
+
+GPUs and X disagree about which pixels a line or arc covers, so Xlib lines
+and arcs don't go to GL primitives.  `src/jwxyz-mi.c` replaces jwxyz's
+`DrawLines`, `DrawSegments` and `draw_arc` (XDrawLine(s), XDrawSegments,
+XDrawRectangle(s), XDrawArc(s), XFillArc(s)) and runs them through the
+rasterizers of the X server the native reference uses:
+
+- `third_party/xserver-mi/`: `mi/` from xorg-server 21.1.12, **copied
+  unmodified** (miwideline, miarc, mifillarc, mizerarc, mizerline,
+  mizerclip, midash; MIT/X11 licenses kept).  `shim/` holds one-line
+  stand-ins for the server headers they include, all pointing at
+  `shim/mi-shim.h`, which defines only the struct fields and GCOps the
+  mi code uses.  To update, copy the new `mi/` files over these.
+- `src/mi-glue.c`: the server side.  Fakes a drawable and GC from an
+  `xss_mi_target`, and does what Xvfb's fb does for each request: zero-width
+  lines with fb's Bresenham and default octant bias (and `miZeroClipLine`),
+  wide and dashed lines with `miWideLine`/`miWideDash`, arcs with
+  `miPolyArc`, filled arcs with `miPolyFillArc`.  Output is spans.
+- `src/xss-mi.h`: the plain-C interface between the two sides (they can't
+  share a translation unit: both define `GC`, `xArc`, ...).  To route
+  another Xlib call through mi, add an entry point to `mi-glue.c` and call
+  it from a vtable override in `jwxyz-mi.c`.
+- `src/jwxyz-mi.c`: the Xlib side.  Collects spans as rectangles and hands
+  them to jwxyz's `fill_rects`, so GC function, clip mask and colors work
+  as for any other drawing.  It also gives new GCs X's defaults
+  (`line_width` 0, font `fixed`; jwxyz uses 1 and none), and keeps
+  order-dependent GC functions (`GXxor`, ...) exact: GL batches see the
+  framebuffer as it was before the batch, so a batch is flushed before a
+  pixel is drawn twice (for idempotent ones such as `GXor`, only when the
+  second colour differs).
+
+### Upstream code that only Android needs
+
+The few upstream hacks whose `HAVE_ANDROID`/`HAVE_JWXYZ` code works
+around problems the web port doesn't have are built from copies edited by
+sed scripts in `src/hackfix/*.sed` (`SED_<hack>` in the `Makefile`; line
+numbers are kept).  Mobile-only defaults that are a matter of taste
+(`HAVE_MOBILE`: analogtv brightness, frame pacing) are left as upstream
+has them.
+
 `src/gles1-webgl2.c` defines the GLES 1-only functions and intercepts the
 WebGL ones whose behavior differs (`glEnable`, `glDrawArrays`,
 `glTexImage2D`, ...) with the linker's `--wrap`; the list is `WRAPPED_GL`
@@ -191,7 +232,16 @@ hacks built from several files. A new upstream hack is picked up
 automatically. `make HACKS="a b"` builds a subset.
 
 Upstream bugs that only bite in wasm get a header in `src/hackfix/`,
-forced into that hack with `CFLAGS_<name>` in the Makefile.
+forced into that hack with `CFLAGS_<name>` in the Makefile.  Some take a
+hack's native X11 path where its jwxyz-only code assumes a limitation the
+web port doesn't have (cynosure's shadows, greynetic's stipples, which the
+header emulates) or a pixel layout it doesn't have (binaryring,
+binaryhorizon, boxfit, fireworkx: jwxyz pixels here are RGBA, X11's
+0x00RRGGBB); each header says why.
+
+`qsort` is wrapped with a stable merge sort (`src/stable-qsort.c`), as
+glibc's: musl's reorders equal elements, which changed abstractile's
+drawing order.
 
 To check every hack against native, not only the curated list in
 `test/hacks.json`: `test/run.py --all`. To check that every hack starts
@@ -201,7 +251,8 @@ and draws: run `test/run-wasm.js` over all of them and summarize with
 ## Known gaps
 
 - URL text sources (`-text-url`) and asset folders are stubbed out.
-- Lines are always 1 pixel wide (`glLineWidth` is capped by browsers).
+- GL lines are always 1 pixel wide (`glLineWidth` is capped by browsers);
+  Xlib lines have their real width (see above).
 - `GL_COMBINE` texture environments fall back to `GL_MODULATE`.
 - Hacks that need a picture file's raw bytes (glitchpeg) are not built;
   see `tools/skip-hacks.txt`.

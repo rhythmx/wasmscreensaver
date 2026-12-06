@@ -76,4 +76,7 @@ struct running_hack {
    XPutImage clipping. */
 void jwxyz_web_patch_vtable (Display *dpy);
 
+/* src/jwxyz-mi.c: lines and arcs through the X server's rasterizers. */
+void jwxyz_web_patch_vtable_mi (Display *dpy);
+
 #endif /* WASMSS_JWXYZ_WEB_H */

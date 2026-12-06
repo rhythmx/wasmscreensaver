@@ -56,6 +56,7 @@ DEFS := \
   -DJWXYZ_GL=1 \
   -DJWXYZ_IMAGE=1 \
   -DGETTIMEOFDAY_TWO_ARGS=1 \
+  -DHAVE_GETTIMEOFDAY=1 \
   -DHAVE_ANDROID=1 \
   -DHAVE_WEB=1 \
   -DHAVE_GL=1 \
@@ -91,12 +92,25 @@ WARN := -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
 
 CFLAGS := -std=gnu99 -D_GNU_SOURCE -include src/web-prelude.h $(OPT) $(WARN) $(DEFS) $(INCS)
 
+# Lines and arcs as the X server draws them (src/jwxyz-mi.c): the X
+# server's own rasterizers, from xorg-server 21.1.12, unmodified, built
+# against stand-ins for its headers.
+MI_DIR := third_party/xserver-mi
+MI_SRC := src/mi-glue.c \
+  $(addprefix $(MI_DIR)/,miwideline.c miarc.c mifillarc.c mizerarc.c \
+    mizerline.c mizerclip.c midash.c)
+
 # Shared runtime, same list as android/xscreensaver/jni/Android.mk minus
 # the Android host and the network/thread bits that make no sense here.
 COMMON_SRC := \
   src/jwxyz-web.c \
   src/gles1-webgl2.c \
   src/jwxyz-gl-fixes.c \
+  src/jwxyz-mi.c \
+  $(MI_SRC) \
+  src/jwzgles-fixes.c \
+  src/xft-fixes.c \
+  src/stable-qsort.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -134,12 +148,12 @@ GL_COMMON_SRC := \
   $(UP)/hacks/glx/gllist.c \
   $(UP)/hacks/glx/glsl-utils.c \
   $(UP)/hacks/glx/triangle.c \
-  $(UP)/hacks/glx/gltrackball.c \
+  src/gltrackball.c \
   $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
   $(UP)/hacks/glx/rotator.c \
   $(UP)/hacks/glx/sphere.c \
-  $(UP)/hacks/glx/texfont.c \
+  src/texfont.c \
   $(UP)/hacks/glx/trackball.c \
   $(UP)/hacks/glx/tube.c
 
@@ -152,6 +166,10 @@ $(call objname,lib,$(1)): $(1) $(wildcard src/*.h) Makefile | $(OBJ)/lib
 	$$(CC) $$(CFLAGS) -DUSE_GL -c $$< -o $$@
 endef
 $(foreach s,$(COMMON_SRC) $(GL_COMMON_SRC),$(eval $(call compile_rule,$(s))))
+
+$(foreach s,$(MI_SRC),$(call objname,lib,$(s))): \
+  CFLAGS := -I$(MI_DIR)/shim -I$(MI_DIR) $(CFLAGS)
+$(foreach s,$(MI_SRC),$(call objname,lib,$(s))): $(wildcard $(MI_DIR)/*.h $(MI_DIR)/shim/*.h)
 
 $(OBJ)/lib $(OBJ)/hacks $(OUT):
 	mkdir -p $@
@@ -192,6 +210,16 @@ STACK_SIZE := 1MB
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
+# Upstream jwzgles.c functions fixed by src/jwzgles-fixes.c.
+# Upstream utils/xft.c functions fixed by src/xft-fixes.c.
+XFT_WRAPS := XftNameParse
+
+JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
+  jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current \
+  jwzgles_glColorMaterial jwzgles_glTexGenfv jwzgles_glTexGeni \
+  jwzgles_glEnable jwzgles_glDisable jwzgles_glTexParameterf \
+  jwzgles_glTexParameteri jwzgles_glCallList
+
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
   -sEXPORT_ES6=1 \
@@ -201,10 +229,12 @@ LDFLAGS := $(LDOPT) \
   -sMAX_WEBGL_VERSION=2 \
   -sFILESYSTEM=0 \
   -sGLOBAL_BASE=$(GLOBAL_BASE) -Wl,--no-stack-first -sSTACK_SIZE=$(STACK_SIZE) \
-  -Wl,--wrap=ya_rand_init \
+  -Wl,--wrap=ya_rand_init -Wl,--wrap=qsort \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
+  -Wl,--wrap=init_GL \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
+  -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS) $(XFT_WRAPS),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
@@ -212,6 +242,60 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+CFLAGS_timetunnel := -include src/hackfix/timetunnel.h
+CFLAGS_sonar := -include src/hackfix/sonar.h
+CFLAGS_binaryring := -include src/hackfix/pixel-float.h
+CFLAGS_binaryhorizon := -include src/hackfix/pixel-float.h
+CFLAGS_cynosure := -include src/hackfix/x11-path.h
+CFLAGS_fireworkx := -include src/hackfix/fireworkx.h
+CFLAGS_greynetic := -include src/hackfix/greynetic.h
+CFLAGS_filmleader := -include src/hackfix/analogtv-desktop.h
+CFLAGS_boxfit := -include src/hackfix/x11-pixel.h
+# GL hacks whose HAVE_MOBILE code only changes the scene's scale or detail
+# for phones; they take their desktop paths (see src/hackfix/desktop.h).
+DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
+  esper glcells glplanet lament maze3d molecule moebius photopile \
+  raverhoop splitflap splodesic stairs starwars stonerview tangram \
+  unknownpleasures vigilance worldpieces
+$(foreach h,$(DESKTOP_LAYOUT_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
+# GL hacks that skip sphere-mapped textures under HAVE_JWZGLES.
+TEXGEN_HACKS := blocktube flyingtoasters
+$(foreach h,$(TEXGEN_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/texgen.h))
+
+# Some jwxyz-only code in upstream hacks works around problems the web port
+# doesn't have, and makes them differ from X11.  For a hack with SED_<name>
+# set, the source is compiled from a copy under build/ edited by those sed
+# scripts (src/hackfix/*.sed); line numbers are kept.
+#
+# native-dbuf.sed takes the native X11 path where upstream marks a jwxyz-only
+# one with "Don't second-guess Quartz's double-buffering": jwxyz on macOS
+# and iOS double-buffers the window, so those hacks skip their own double
+# buffering and clear the window every frame.  The web host keeps the
+# window's contents between frames, as X11 does, and the jwxyz-only code
+# loses drawing there (hypercube and lisa redraw only what moved after
+# clearing everything; nerverot erases each new frame's lines as it draws
+# them).
+NATIVE_DBUF_HACKS := hypercube lisa nerverot hyperball flag
+$(foreach h,$(NATIVE_DBUF_HACKS),$(eval SED_$(h) += src/hackfix/native-dbuf.sed))
+# android-clipmask.sed: upstream turns clip masks off on Android; they work
+# here, and without them sprites are drawn as solid rectangles.
+ANDROID_CLIPMASK_HACKS := maze noseguy
+$(foreach h,$(ANDROID_CLIPMASK_HACKS),$(eval SED_$(h) += src/hackfix/android-clipmask.sed))
+# One-off edits, explained in each script.
+SED_maze += src/hackfix/maze.sed
+SED_t3d += src/hackfix/t3d.sed
+SED_greynetic += src/hackfix/greynetic.sed
+SED_flag += src/hackfix/flag.sed
+SED_boxfit += src/hackfix/boxfit.sed
+
+define sed_rule
+$(OBJ)/patched/$(1).c: $(UP)/hacks/$(1).c $(SED_$(1))
+	@mkdir -p $$(dir $$@)
+	{ echo '#line 1 "$$<"'; sed $(foreach f,$(SED_$(1)),-f $(f)) $$<; } > $$@.tmp && mv -f $$@.tmp $$@
+endef
+$(foreach h,$(HACKS_X11),$(if $(SED_$(h)),$(eval $(call sed_rule,$(h)))))
 
 # One module per hack: the hack's source(s) + hack-entry.c + libxss.a.
 #   $(1) name  $(2) main source  $(3) extra cflags
@@ -220,7 +304,7 @@ $(1): $(OUT)/$(1).js
 $(1)_OBJS := $(OBJ)/hacks/$(1)-entry.o \
   $(foreach s,$(2) $(EXTRA_SRC_$(1)),$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)))
 $(foreach s,$(2) $(EXTRA_SRC_$(1)),
-$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) | $(OBJ)/hacks
+$(OBJ)/hacks/$(1)__$(notdir $(s:.c=.o)): $(s) $(GEN_HDRS) $(filter src/hackfix/%.h,$(CFLAGS_$(1))) | $(OBJ)/hacks
 	$$(CC) $$(CFLAGS) $(3) $$(CFLAGS_$(1)) -c $$< -o $$@
 )
 $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
@@ -228,7 +312,7 @@ $(OBJ)/hacks/$(1)-entry.o: src/hack-entry.c | $(OBJ)/hacks
 $(OUT)/$(1).js: $$($(1)_OBJS) $(OBJ)/libxss.a src/library_xss.js | $(OUT)
 	$$(CC) $$(LDFLAGS) -o $$@ $$($(1)_OBJS) $(OBJ)/libxss.a
 endef
-$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(UP)/hacks/$(h).c,)))
+$(foreach h,$(HACKS_X11),$(eval $(call hack_rule,$(h),$(if $(SED_$(h)),$(OBJ)/patched/$(h).c,$(UP)/hacks/$(h).c),)))
 $(foreach h,$(HACKS_GL),$(eval $(call hack_rule,$(h),$(UP)/hacks/glx/$(h).c,-DUSE_GL)))
 
 $(HACKLIST): tools/gen-hacklist.py tools/skip-hacks.txt Makefile \
