@@ -94,6 +94,7 @@
       this.urls = null;        // gallery URLs, once resolved
       this.next = 0;           // next gallery index
       this.ready = [];         // [{ bitmap, name }]
+      this.last = null;        // the last one taken, kept for reuse
       this.filling = null;
       this.shot = null;        // { bitmap, name } screenshot or fallback
       this.asked = false;
@@ -244,13 +245,20 @@
         return Object.assign(this._pixels(this.shot.bitmap, w, h, true),
                              { name: this.shot.name });
       }
-      const img = this.ready.shift();
+      /* Hacks that load several images at once (carousel, photopile,
+         ...) take more in one frame than are decoded: give them the last
+         one again rather than nothing, which would be color bars. */
+      let img = this.ready.shift();
       this._fill();
+      if (img) {
+        if (this.last) this.last.bitmap.close();
+        this.last = img;
+      } else {
+        img = this.last;
+      }
       if (!img) return null;
-      const out = Object.assign(this._pixels(img.bitmap, w, h, false),
-                                { name: img.name });
-      img.bitmap.close();
-      return out;
+      return Object.assign(this._pixels(img.bitmap, w, h, false),
+                           { name: img.name });
     }
   }
 

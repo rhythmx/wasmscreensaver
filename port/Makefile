@@ -56,6 +56,7 @@ DEFS := \
   -DJWXYZ_GL=1 \
   -DJWXYZ_IMAGE=1 \
   -DGETTIMEOFDAY_TWO_ARGS=1 \
+  -DHAVE_GETTIMEOFDAY=1 \
   -DHAVE_ANDROID=1 \
   -DHAVE_WEB=1 \
   -DHAVE_GL=1 \
@@ -107,6 +108,8 @@ COMMON_SRC := \
   src/jwxyz-gl-fixes.c \
   src/jwxyz-mi.c \
   $(MI_SRC) \
+  src/jwzgles-fixes.c \
+  src/xft-fixes.c \
   $(UP)/android/screenhack-android.c \
   $(UP)/jwxyz/jwxyz-common.c \
   $(UP)/jwxyz/jwxyz-gl.c \
@@ -144,12 +147,12 @@ GL_COMMON_SRC := \
   $(UP)/hacks/glx/gllist.c \
   $(UP)/hacks/glx/glsl-utils.c \
   $(UP)/hacks/glx/triangle.c \
-  $(UP)/hacks/glx/gltrackball.c \
+  src/gltrackball.c \
   $(UP)/hacks/glx/quaternion.c \
   $(UP)/hacks/glx/grab-ximage.c \
   $(UP)/hacks/glx/rotator.c \
   $(UP)/hacks/glx/sphere.c \
-  $(UP)/hacks/glx/texfont.c \
+  src/texfont.c \
   $(UP)/hacks/glx/trackball.c \
   $(UP)/hacks/glx/tube.c
 
@@ -206,6 +209,16 @@ STACK_SIZE := 1MB
 # Link flags shared by every hack module.
 #  - MODULARIZE: each hack is a factory function, so several can coexist
 #    on one page and the loader can instantiate them on demand.
+# Upstream jwzgles.c functions fixed by src/jwzgles-fixes.c.
+# Upstream utils/xft.c functions fixed by src/xft-fixes.c.
+XFT_WRAPS := XftNameParse
+
+JWZGLES_WRAPS := jwzgles_glBegin jwzgles_glEnd jwzgles_glNewList \
+  jwzgles_glEndList jwzgles_glMaterialfv jwzgles_make_current \
+  jwzgles_glColorMaterial jwzgles_glTexGenfv jwzgles_glTexGeni \
+  jwzgles_glEnable jwzgles_glDisable jwzgles_glTexParameterf \
+  jwzgles_glTexParameteri
+
 LDFLAGS := $(LDOPT) \
   -sMODULARIZE=1 \
   -sEXPORT_ES6=1 \
@@ -219,6 +232,7 @@ LDFLAGS := $(LDOPT) \
   -Wl,--wrap=gettimeofday -Wl,--wrap=time -Wl,--wrap=usleep \
   -Wl,--wrap=screenhack_usleep -Wl,--wrap=jwxyz_draw_string \
   -Wl,$(subst $(space),$(comma),$(foreach f,$(WRAPPED_GL),--wrap=$(f))) \
+  -Wl,$(subst $(space),$(comma),$(foreach f,$(JWZGLES_WRAPS) $(XFT_WRAPS),--wrap=$(f))) \
   -sEXPORTED_FUNCTIONS=_xss_start,_xss_frame,_xss_resize,_xss_stop,_xss_event,_xss_name,_xss_defaults,_xss_test_clock,_malloc,_free \
   -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8 \
   --js-library src/library_xss.js
@@ -226,6 +240,15 @@ LDFLAGS := $(LDOPT) \
 # Per-hack workarounds for upstream bugs that only bite in wasm, forced in
 # with -include so upstream stays untouched.  See src/hackfix/.
 CFLAGS_jigsaw := -include src/hackfix/jigsaw.h
+# GL hacks whose HAVE_MOBILE code only resizes the scene for phones.
+DESKTOP_LAYOUT_HACKS := cage carousel circuit cube21 deepstars dymaxionmap \
+  esper glcells glplanet
+$(foreach h,$(DESKTOP_LAYOUT_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/desktop.h))
+# GL hacks that skip sphere-mapped textures under HAVE_JWZGLES.
+TEXGEN_HACKS := blocktube flyingtoasters
+$(foreach h,$(TEXGEN_HACKS),\
+  $(eval CFLAGS_$(h) += -include src/hackfix/texgen.h))
 
 # Some jwxyz-only code in upstream hacks works around problems the web port
 # doesn't have, and makes them differ from X11.  For a hack with SED_<name>
