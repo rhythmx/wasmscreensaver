@@ -17,8 +17,8 @@
  * and color handling are shared with everything else.
  *
  * jwxyz's GCs start with line_width 1 where X's start at 0 (zero-width
- * lines, which X draws differently from width 1), so CreateGC is wrapped
- * to restore X's default when the caller doesn't set a width.
+ * lines, which X draws differently from width 1), and with no font where
+ * X's have "fixed", so CreateGC is wrapped to give them X's defaults.
  */
 
 #include <stdlib.h>
@@ -177,19 +177,181 @@ web_draw_arc (Display *dpy, Drawable d, GC gc, int x, int y,
 
 static GC (*gl_create_gc) (Display *, Drawable, unsigned long, XGCValues *);
 
+/* X gives every new GC the server's default font, "fixed"; jwxyz leaves it
+   NULL, and text drawn with such a GC (juggle's pattern names) comes out
+   as nothing.  One copy is loaded and shared, refcounted as XSetFont does. */
+static Font default_font;
+
 static GC
 web_create_gc (Display *dpy, Drawable d, unsigned long mask, XGCValues *gcv)
 {
   GC gc = gl_create_gc (dpy, d, mask, gcv);
-  if (gc && !(mask & GCLineWidth))
-    JWXYZ_VTBL(dpy)->gc_gcv (gc)->line_width = 0;
+  if (!gc) return gc;
+  XGCValues *v = JWXYZ_VTBL(dpy)->gc_gcv (gc);
+  if (!(mask & GCLineWidth))
+    v->line_width = 0;
+  if (!v->font) {
+    if (!default_font)
+      default_font = XLoadFont (dpy, "fixed");
+    if (default_font)
+      XSetFont (dpy, gc, default_font);
+  }
   return gc;
+}
+
+/* GC functions that X applies pixel by pixel in drawing order: a pixel
+ * drawn twice with GXxor goes back to what it was.  jwxyz-gl.c queues
+ * drawing and sends it as one GL draw, and the logic op emulation
+ * (gles1-webgl2.c) combines every fragment with the framebuffer as it was
+ * before that draw, so overlapping pixels within one batch were combined
+ * once (munch's XOR points kept pixels that should have cancelled).  For
+ * the functions where drawing twice differs from drawing once, keep a map
+ * of the pixels queued since the last flush and flush before a rectangle
+ * or point lands on one again.  The map is reset only by our own flushes,
+ * so it may flush more often than needed, never less. */
+
+static Bool
+order_matters (int function)
+{
+  /* jwxyz.h names only some of the functions; the values are X's. */
+  switch (function) {
+  case 0x2:   /* GXandReverse */
+  case 0x6:   /* GXxor */
+  case 0x8:   /* GXnor */
+  case 0x9:   /* GXequiv */
+  case 0xa:   /* GXinvert */
+  case 0xb:   /* GXorReverse */
+  case 0xe:   /* GXnand */
+    return True;
+  default:
+    return False;   /* drawing twice == drawing once */
+  }
+}
+
+static struct {
+  Drawable d;
+  int w, h;
+  unsigned char *bits;
+} queued;
+
+/* Marks the rectangle; returns True if it hit an already-marked pixel. */
+static Bool
+mark_rect (int x, int y, int w, int h)
+{
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > queued.w) w = queued.w - x;
+  if (y + h > queued.h) h = queued.h - y;
+  if (w <= 0 || h <= 0) return False;
+  for (int j = 0; j < h; j++) {
+    unsigned char *p = queued.bits + (size_t) (y + j) * queued.w + x;
+    for (int i = 0; i < w; i++)
+      if (p[i]) return True;
+  }
+  for (int j = 0; j < h; j++)
+    memset (queued.bits + (size_t) (y + j) * queued.w + x, 1, w);
+  return False;
+}
+
+static Bool
+track_drawable (Drawable d)
+{
+  const XRectangle *frame = jwxyz_frame (d);
+  if (queued.d != d || queued.w != frame->width ||
+      queued.h != frame->height) {
+    free (queued.bits);
+    queued.d = d;
+    queued.w = frame->width;
+    queued.h = frame->height;
+    queued.bits = calloc ((size_t) queued.w * queued.h, 1);
+  }
+  return queued.bits != NULL;
+}
+
+static void
+flush_queued (Display *dpy)
+{
+  jwxyz_gl_flush (dpy);
+  memset (queued.bits, 0, (size_t) queued.w * queued.h);
+}
+
+static void (*gl_fill_rects) (Display *, Drawable, GC, const XRectangle *,
+                              unsigned long, unsigned long);
+
+static void
+web_fill_rects (Display *dpy, Drawable d, GC gc, const XRectangle *rects,
+                unsigned long n, unsigned long pixel)
+{
+  if (!gc || !order_matters (JWXYZ_VTBL(dpy)->gc_gcv (gc)->function) ||
+      !track_drawable (d)) {
+    gl_fill_rects (dpy, d, gc, rects, n, pixel);
+    return;
+  }
+  unsigned long start = 0;
+  for (unsigned long i = 0; i < n; i++) {
+    const XRectangle *r = &rects[i];
+    if (mark_rect (r->x, r->y, r->width, r->height)) {
+      if (i > start)
+        gl_fill_rects (dpy, d, gc, rects + start, i - start, pixel);
+      flush_queued (dpy);
+      mark_rect (r->x, r->y, r->width, r->height);
+      start = i;
+    }
+  }
+  if (n > start)
+    gl_fill_rects (dpy, d, gc, rects + start, n - start, pixel);
+}
+
+static int (*gl_draw_points) (Display *, Drawable, GC, XPoint *, int, int);
+
+static int
+web_draw_points (Display *dpy, Drawable d, GC gc, XPoint *points, int count,
+                 int mode)
+{
+  if (!order_matters (JWXYZ_VTBL(dpy)->gc_gcv (gc)->function) ||
+      !track_drawable (d))
+    return gl_draw_points (dpy, d, gc, points, count, mode);
+
+  int start = 0, x = 0, y = 0, x0 = 0, y0 = 0;
+  for (int i = 0; i < count; i++) {
+    if (mode == CoordModePrevious && i) { x += points[i].x; y += points[i].y; }
+    else { x = points[i].x; y = points[i].y; }
+    if (i == start) { x0 = x; y0 = y; }
+    if (mark_rect (x, y, 1, 1)) {
+      if (i > start) {
+        /* Re-anchor a CoordModePrevious run at its absolute start. */
+        XPoint p0 = points[start];
+        points[start].x = x0; points[start].y = y0;
+        gl_draw_points (dpy, d, gc, points + start, i - start, mode);
+        points[start] = p0;
+      }
+      flush_queued (dpy);
+      mark_rect (x, y, 1, 1);
+      start = i;
+      x0 = x; y0 = y;
+    }
+  }
+  if (count > start) {
+    XPoint p0 = points[start];
+    points[start].x = x0; points[start].y = y0;
+    gl_draw_points (dpy, d, gc, points + start, count - start, mode);
+    points[start] = p0;
+  }
+  return 0;
 }
 
 void
 jwxyz_web_patch_vtable_mi (Display *dpy)
 {
   struct jwxyz_vtbl *vtbl = JWXYZ_VTBL(dpy);
+  if (vtbl->fill_rects != web_fill_rects) {
+    gl_fill_rects = vtbl->fill_rects;
+    vtbl->fill_rects = web_fill_rects;
+  }
+  if (vtbl->DrawPoints != web_draw_points) {
+    gl_draw_points = vtbl->DrawPoints;
+    vtbl->DrawPoints = web_draw_points;
+  }
   vtbl->DrawLines = web_draw_lines;
   vtbl->DrawSegments = web_draw_segments;
   vtbl->draw_arc = web_draw_arc;
